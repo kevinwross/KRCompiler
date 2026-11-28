@@ -34,3 +34,9 @@ fini_done:
     pop r2
     ld r7, #0
     sys
+
+; unsigned krc_cycles(void) -- R2 carries a C function's result.
+.global krc_cycles
+krc_cycles:
+    rdcycle
+    ret

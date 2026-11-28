@@ -799,3 +799,18 @@ void *memchr(const void *memory, int character, unsigned int count) {
     }
     return 0;
 }
+
+/* Timer 0 is KR16's only free-running counter: a 16-bit up-counter driven by
+   simulated cycles, incremented every prescale + 1 cycles. A stopped timer does
+   not count, so the first call starts it with prescale 0 and its interrupt off;
+   a program that needs timer 0 for interrupts must configure it before its
+   first call. */
+unsigned krc_cycles(void) {
+    if ((*(volatile unsigned char *)0xF008u & 1u) == 0) {
+        *(volatile unsigned char *)0xF010u = 0;
+        *(volatile unsigned char *)0xF011u = 0;
+        *(volatile unsigned char *)0xF008u = 1;
+    }
+    return (unsigned)*(volatile unsigned char *)0xF00Au |
+           ((unsigned)*(volatile unsigned char *)0xF00Bu << 8);
+}

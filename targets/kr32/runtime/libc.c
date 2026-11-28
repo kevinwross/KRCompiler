@@ -2913,3 +2913,10 @@ void quick_exit(int status) {
     }
     _Exit(status);
 }
+
+/* The timer page's TICKS register is the free-running retired-instruction
+   counter; the device increments it on every tick, which is once per retired
+   instruction on a single core. */
+unsigned krc_cycles(void) {
+    return *(volatile unsigned int *)(0xFFF00014u);
+}

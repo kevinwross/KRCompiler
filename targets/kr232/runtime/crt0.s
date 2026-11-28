@@ -8,3 +8,9 @@ _start:
   call main
   ld r7, #0
   sys
+
+; unsigned krc_cycles(void) -- R2 carries a C function's result.
+.globl krc_cycles
+krc_cycles:
+  rdcycle
+  ret

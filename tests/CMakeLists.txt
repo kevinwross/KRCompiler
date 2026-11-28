@@ -334,6 +334,27 @@ if(TARGET krc)
                     -DMAX_STEPS=5000000
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+
+        # The common cycle counter (krc/cycles.h): two readings around a loop
+        # must differ, so the row asserts that the counter advanced rather than
+        # a value, which is not reproducible.
+        add_test(NAME krc_kr232_run_cycles
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/tests/fixtures/c/cycles.c
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/include
+                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DFAR_CALLS=1
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_cycles
+                    -DMAX_STEPS=5000000
+                    -DEXPECT_TRANSCRIPT=cycles elapsed
+                    -DEXPECT_STATUS=0
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # A status above 2^31: the machine keeps the whole word, and only the
         # printed status can carry it because a POSIX process status cannot.
         add_test(NAME krc_kr232_status_high
