@@ -44,6 +44,10 @@ void gfx_clear(void) {
 void gfx_fill_rect(int x, int y, int width, int height) {
     fill(x, y, width, height);
 }
+
+void gfx_present(void) {
+    fb_flip();
+}
 /* The command block form: the page takes COMMAND, then its arguments, then a
    doorbell write; STATUS bit 0 is ERROR. */
 #define GFX ((volatile unsigned*)0xFFF09000u)

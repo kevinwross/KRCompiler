@@ -10,6 +10,9 @@
 void gfx_set_colour(unsigned colour);
 void gfx_clear(void);
 void gfx_fill_rect(int x, int y, int width, int height);
+/* Presents the back surface: exactly the framebuffer FLIP, named as a gfx call
+   so a drawing program does not have to include <kr232/fb.h> just to present. */
+void gfx_present(void);
 
 /* At most four arguments, because that is what the ABI passes in registers: the
    commands that need more travel as one block behind a pointer, and the ones that
