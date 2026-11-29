@@ -32,7 +32,11 @@ std::uint32_t type_align(const ir::Type* type) {
         case ir::TypeKind::Integer:
         case ir::TypeKind::Float: {
             const std::uint32_t bytes = (type->bits + 7u) / 8u;
-            return bytes < 4u ? (bytes == 0 ? 1u : bytes) : 4u;
+            // An 8-byte float is 8-aligned on kr232 (docs/abi-kr232.md), the same
+            // alignment IRGen gives its fields. Capping every type at 4 here made
+            // a record's size 4 bytes smaller than the offsets IRGen writes,
+            // so the last field ran past the frame slot reserved for it.
+            return bytes == 0u ? 1u : bytes;
         }
         case ir::TypeKind::Array:
             return type_align(type->element);
@@ -1713,10 +1717,14 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         // Alloca storage sits above the scalar slots. Arrays and records are
         // less frequently touched than parameters and SSA values, and keeping
         // the scalar slots low avoids an address pair for every scalar access.
+        // The assignment overwrites the slot the operand scan gave the alloca's
+        // pointer value: with `emplace` that entry made the reservation a no-op,
+        // so a large local shared a slot with a scalar local and the two
+        // overwrote each other (stng's Game/Ship frame).
         for (const auto& block : function->blocks) {
             for (const auto& instruction : block->instructions) {
                 if (instruction->opcode == ir::Opcode::Alloca) {
-                    slot_of.emplace(instruction.get(), next_slot);
+                    slot_of[instruction.get()] = next_slot;
                     next_slot += std::max<std::uint32_t>(
                         1u,
                         align_frame(type_bytes(instruction->allocated_type)) / 4u);
