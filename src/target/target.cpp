@@ -171,7 +171,7 @@ constexpr TargetProfile kKr232{
     false,
     false,
     false,
-    false,  // has_eh
+    /*has_eh=*/true,  // landing pads, .cpp_except and the unwinder (ADR 0065)
     true,   // has_rtti: the full runtime provides the metadata and the cast helper
     false,  // has_tls
     true,

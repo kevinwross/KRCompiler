@@ -138,6 +138,29 @@ struct SlotEntity {
     bool align_even = false;
 };
 
+// A Call lowers as a call plus a fall-through; an Invoke lowers as the same call
+// with a recorded EH region and its normal edge as a branch. Everything the
+// frame layout and the emitter decide "per call site" must treat them alike, or
+// an aggregate-returning Invoke gets no destination and the callee writes to
+// whatever R6 happened to hold.
+bool is_call_opcode(ir::Opcode opcode) {
+    return opcode == ir::Opcode::Call || opcode == ir::Opcode::Invoke;
+}
+
+// A function whose IR contains a LandingPad reserves the 8-byte EH scratch the
+// pad copies the exception object and its typeinfo into (ADR 0065). The frame
+// layout and the emitter both ask this so the reserved frame matches.
+bool has_landing_pad(const ir::Function& function) {
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode == ir::Opcode::LandingPad) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Frame-resident entities in descending order of how often the function reads
 // them. The emitter assigns the first slots to the hottest entities, which puts
 // them in the signed-byte FP range and lets them use direct addressing instead of
@@ -346,13 +369,18 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     }
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
-            if (instruction->opcode == ir::Opcode::Call && instruction->type != nullptr &&
+            if (is_call_opcode(instruction->opcode) && instruction->type != nullptr &&
                 (instruction->type->kind == ir::TypeKind::Struct ||
                  instruction->type->kind == ir::TypeKind::Union ||
                  instruction->type->kind == ir::TypeKind::Array)) {
                 next_slot += align_frame(type_bytes(instruction->type)) / 4u;
             }
         }
+    }
+    // The pad's scratch is the last thing the frame reserves, exactly where the
+    // emitter reserves it.
+    if (has_landing_pad(function)) {
+        next_slot += 2u;
     }
     return 4u + 4u * next_slot;
 }
@@ -1521,16 +1549,19 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             // element, naming the function or object it points at.
             if (const auto* addresses =
                     dynamic_cast<const ir::ConstantAddressArray*>(global->initializer)) {
-                for (const ir::Value* element : addresses->elements) {
+                const bool vtable = global->name.rfind("_ZTV", 0) == 0;
+                for (std::size_t index = 0; index < addresses->elements.size(); ++index) {
+                    const ir::Value* element = addresses->elements[index];
                     // kr232 reserves the word below the vptr for type information
                     // and requires it to be zero, unlike the Itanium ABI's pointer
-                    // to a typeinfo object. The IR names that slot with a `_ZTI`
-                    // symbol, so its word is emitted as zero.
-                    if (const auto* named = dynamic_cast<const ir::GlobalVariable*>(element)) {
-                        if (named->name.rfind("_ZTI", 0) == 0) {
-                            out << "  .word 0\n";
-                            continue;
-                        }
+                    // to a typeinfo object. That slot is word 0 of a vtable (the
+                    // vptr points at word 1). It is not a rule about `_ZTI`
+                    // references in general: word 3 of a `_ZTI` names the base
+                    // class's typeinfo, which EH catch matching and dynamic_cast
+                    // walk, so that address must be emitted.
+                    if (vtable && index == 0) {
+                        out << "  .word 0\n";
+                        continue;
                     }
                     if (const auto* function = dynamic_cast<const ir::Function*>(element)) {
                         out << "  .word " << function->name << "\n";
@@ -1577,6 +1608,14 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
     }
 
     std::size_t next_function_label = 0;
+    // One protected call site of the function being emitted: the two labels that
+    // bracket the call (the second is the return address the call pushes) and the
+    // landing pad the unwinder enters for it.
+    struct EhRegion {
+        std::string start;
+        std::string end;
+        std::string pad;
+    };
     for (const auto& function : module_.functions()) {
         if (function->declaration) {
             continue;
@@ -1588,6 +1627,21 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         // which is how cons_puts lost its loop while its code was byte-identical
         // to a working one.
         const std::string label_tag = ".Lf" + std::to_string(next_function_label++) + "_";
+        // The EH scratch is reserved only for a function that has a pad; the
+        // descriptor is emitted only for a function that has an invoke. Both
+        // decisions are made once, from the IR, before any slot is assigned.
+        bool function_has_landing_pad = false;
+        bool function_has_invoke = false;
+        for (const auto& block : function->blocks) {
+            for (const auto& instruction : block->instructions) {
+                function_has_landing_pad =
+                    function_has_landing_pad ||
+                    instruction->opcode == ir::Opcode::LandingPad;
+                function_has_invoke =
+                    function_has_invoke || instruction->opcode == ir::Opcode::Invoke;
+            }
+        }
+        std::vector<EhRegion> eh_regions;
         if (function->linkage == ir::Linkage::Weak) {
             out << ".weak " << name << "\n";
         } else if (function->linkage != ir::Linkage::Internal) {
@@ -1705,7 +1759,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         std::unordered_map<const ir::Value*, std::uint32_t> aggregate_destination;
         for (const auto& block : function->blocks) {
             for (const auto& instruction : block->instructions) {
-                if (instruction->opcode == ir::Opcode::Call && instruction->type != nullptr &&
+                if (is_call_opcode(instruction->opcode) && instruction->type != nullptr &&
                     (instruction->type->kind == ir::TypeKind::Struct ||
                      instruction->type->kind == ir::TypeKind::Union ||
                      instruction->type->kind == ir::TypeKind::Array)) {
@@ -1730,6 +1784,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         align_frame(type_bytes(instruction->allocated_type)) / 4u);
                 }
             }
+        }
+        // The landing pad copies the exception object and its typeinfo into an
+        // 8-byte EH scratch (two words). It is the last thing the frame reserves,
+        // and the pad's pointer is the lower of the two words, so a GEP +0 / +4
+        // reads the object and then the typeinfo. A function without a pad keeps
+        // its frame unchanged (ADR 0065).
+        std::uint32_t eh_scratch_slot = 0;
+        if (function_has_landing_pad) {
+            eh_scratch_slot = next_slot;
+            next_slot += 2u;
         }
         // An object of more than one word occupies a run of slots, and a slot's
         // address falls as its index rises, so the object's lowest byte sits at the
@@ -2544,7 +2608,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         store_result(instruction.get(), kAddressReg);
                         break;
                     }
-                    case ir::Opcode::Call: {
+                    case ir::Opcode::Call:
+                    case ir::Opcode::Invoke: {
+                        // An Invoke is a Call plus one recorded EH region on its
+                        // normal edge. The abnormal edge is not a branch: the
+                        // unwinder enters the landing pad directly, so the region
+                        // is the descriptor's only trace of it (ADR 0065).
+                        const bool invoke = instruction->opcode == ir::Opcode::Invoke;
                         // Arguments are typed: integers fill r2-r5, doubles fill
                         // f0-f3, each in its own order, which is how the callee's
                         // prologue stores them.
@@ -2554,6 +2624,34 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: call without a callee";
                             return std::nullopt;
                         }
+                        // The region labels are named from the per-function tag so
+                        // they are unique in the object and the linker's
+                        // name-keyed table cannot bind one function's region to
+                        // another's address.
+                        const std::string region_start =
+                            label_tag + "invoke" + std::to_string(eh_regions.size());
+                        const auto record_region = [&]() {
+                            // A cleanup pad that resumes into itself must not be a
+                            // protected region, or the unwinder re-enters it
+                            // instead of continuing in the caller.
+                            if (invoke && instruction->successors.size() >= 2 &&
+                                instruction->successors[0] &&
+                                instruction->successors[1] &&
+                                instruction->successors[1] != block.get()) {
+                                eh_regions.push_back(
+                                    {region_start, region_start + ".end",
+                                     label_tag + "bb" +
+                                         std::to_string(block_index
+                                                            [instruction->successors[1]])});
+                            }
+                        };
+                        const auto emit_normal_edge = [&]() {
+                            if (invoke && !instruction->successors.empty() &&
+                                instruction->successors[0]) {
+                                out << "  bra " << label_tag << "bb"
+                                    << block_index[instruction->successors[0]] << "\n";
+                            }
+                        };
                         const auto* callee =
                             dynamic_cast<const ir::Function*>(instruction->operands[0]);
                         if (callee == nullptr) {
@@ -2561,7 +2659,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             // pointer loaded from the vtable. The ISA has no call
                             // through a register, so the return address is pushed and
                             // the callee is reached with `jmp rD` -- `ret` pops what
-                            // was pushed, exactly as `call` would have left it.
+                            // was pushed, exactly as `call` would have left it. The
+                            // pushed address is this function's pc while the callee
+                            // runs, so it is the region's inclusive end.
                             if (instruction->operands.size() > 5) {
                                 error =
                                     "kr232 backend: more than four arguments needs the stack form";
@@ -2578,15 +2678,23 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             }
                             const std::string back = label_tag + "call" + std::to_string(next_indirect++);
                             materialize(instruction->operands[0], kAddressReg);
+                            if (invoke) {
+                                out << region_start << ":\n";
+                            }
                             out << "  ld r" << kSecondReg << ", #" << back << "\n";
                             out << "  push r" << kSecondReg << "\n";
                             out << "  jmp r" << kAddressReg << "\n";
                             out << back << ":\n";
+                            if (invoke) {
+                                out << region_start << ".end:\n";
+                            }
                             if (instruction->type != nullptr &&
                                 instruction->type->kind != ir::TypeKind::Void) {
                                 out << "  mov r" << kValueReg << ", r2\n";
                                 store_result(instruction.get(), kValueReg);
                             }
+                            record_region();
+                            emit_normal_edge();
                             break;
                         }
                         // A variadic callee has no register limit: every argument
@@ -2641,7 +2749,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             out << "  mov r6, r13\n";
                             out << "  sub r6, #" << (4u + 4u * destination->second) << "\n";
                         }
+                        if (invoke) {
+                            out << region_start << ":\n";
+                        }
                         out << "  call " << callee->name << "\n";
+                        if (invoke) {
+                            // The return address the callee pushes is this label's
+                            // address: the unwinder matches it as the region's
+                            // inclusive end_pc.
+                            out << region_start << ".end:\n";
+                        }
                         if (stack_call) {
                             out << "  add r15, #"
                                 << (8u * static_cast<unsigned>(
@@ -2660,8 +2777,60 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             out << "  mov r" << kValueReg << ", r2\n";
                             store_result(instruction.get(), kValueReg);
                         }
+                        record_region();
+                        emit_normal_edge();
                         break;
                     }
+                    case ir::Opcode::LandingPad: {
+                        if (!function_has_landing_pad) {
+                            error = "kr232 backend: landing pad has no frame scratch";
+                            return std::nullopt;
+                        }
+                        // The unwinder leaves SP wherever its own calls left it
+                        // and sets FP to the frame that owns this pad. Restore SP
+                        // to the locals base ENTER allocated before anything can
+                        // call -- a handler that calls __cxa_begin_catch, a
+                        // destructor or user code would otherwise build its frame
+                        // over the frames being unwound. Both operands are known
+                        // here, so this is emitted code, not descriptor data
+                        // (ADR 0065). `lea r15, [r13-frame]` is the ISA's
+                        // base-displacement address computation; the assembler
+                        // picks the d8, d16 or d32 form from the frame size.
+                        out << "  lea r15, [r13-" << frame << "]\n";
+                        // The pad is entered with the exception object in R2 and
+                        // its typeinfo in R3: R0 and R1 are the constant
+                        // registers. The LandingPad value is a pointer to the
+                        // 8-byte scratch, whose first word is the object and
+                        // whose second is the typeinfo, which is the shape the IR
+                        // generation reads with a GEP +0 / +4.
+                        const std::uint32_t scratch_offset = 8u + 4u * eh_scratch_slot;
+                        out << "  mov r8, r13\n";
+                        out << "  sub r8, #" << scratch_offset << "\n";
+                        out << "  st [r8], r2\n";
+                        out << "  st [r8+4], r3\n";
+                        out << "  mov r" << kValueReg << ", r8\n";
+                        store_result(instruction.get(), kValueReg);
+                        break;
+                    }
+                    case ir::Opcode::Resume: {
+                        // Continue the walk in this function's caller; the call
+                        // has no normal edge, so a return is a trap rather than a
+                        // fall-through with the stack in an unknown state.
+                        if (instruction->operands.empty()) {
+                            error = "kr232 backend: resume without an exception";
+                            return std::nullopt;
+                        }
+                        materialize(instruction->operands[0], 2);
+                        out << "  call _Unwind_Resume\n";
+                        out << "  halt\n";
+                        break;
+                    }
+                    case ir::Opcode::Unreachable:
+                        // The instruction after code that cannot fall through,
+                        // such as a throw. HALT terminates the machine instead of
+                        // the old "opcode is not implemented".
+                        out << "  halt\n";
+                        break;
                     case ir::Opcode::Ret: {
                         if (instruction->operands.empty()) {
                             out << "  ld r2, #0\n";
@@ -2727,6 +2896,26 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         // ignores K today.
         out << ".debug_scope " << name << " " << name << " - " << name
             << " .L" << name << ".end\n";
+        // The exception descriptor (ADR 0065): 32-bit words, magic "32EH", the
+        // function's half-open span, then one {start_pc, end_pc, landing_pad}
+        // per protected call site with end_pc inclusive -- the return address
+        // the call pushes. It carries no frame_size: the fixed [FP]/[FP+4]
+        // chain steps a frame, and the pad restores SP from emitted code. Only a
+        // function that contains an invoke has a protected region, so only it
+        // gets a record; a function without one needs no metadata.
+        if (function_has_invoke) {
+            out << ".cpp_except\n";
+            out << "  .word 0x48453233\n";
+            out << "  .word " << name << "\n";
+            out << "  .word .L" << name << ".end\n";
+            out << "  .word " << eh_regions.size() << "\n";
+            for (const EhRegion& region : eh_regions) {
+                out << "  .word " << region.start << "\n";
+                out << "  .word " << region.end << "\n";
+                out << "  .word " << region.pad << "\n";
+            }
+            out << ".text\n";
+        }
     }
     std::string text = out.str();
     if (optimizes(level_)) {

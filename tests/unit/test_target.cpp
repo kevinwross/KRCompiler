@@ -39,7 +39,7 @@ TEST_CASE("KR232 profile matches the approved data model") {
     CHECK_FALSE(profile.has_matrix);
     CHECK_FALSE(profile.has_atomics);
     CHECK_FALSE(profile.has_threads);
-    CHECK_FALSE(profile.has_eh);
+    CHECK(profile.has_eh);  // landing pads, .cpp_except and the unwinder (ADR 0065)
     CHECK(profile.has_rtti);
     CHECK_FALSE(profile.has_tls);
     CHECK(profile.has_cpp);
