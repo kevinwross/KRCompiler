@@ -139,6 +139,29 @@ TEST_CASE("Two sequential builds are byte-identical") {
     }
 }
 
+TEST_CASE("A root-remapped build is byte-identical for two host roots") {
+    // Two hosts compile the same source at different absolute paths; each passes
+    // its own root, so both record `src/prog.c`. The image has to be the same:
+    // a section table that kept the pre-rewrite size would carry the length of
+    // the host path into the record and make the image (and its CRC) differ.
+    const std::string text =
+        "int add(int a, int b) { return a + b; }\nint main() { return add(1, 2); }";
+    krc::toolchain::Options long_root;
+    long_root.source_root = "/host/one/very/long/checkout";
+    krc::toolchain::Options short_root;
+    short_root.source_root = "/host/two";
+    const auto first = krc::toolchain::build(
+        std::vector<krc::toolchain::Source>{
+            source("/host/one/very/long/checkout/src/prog.c", text)},
+        long_root);
+    const auto second = krc::toolchain::build(
+        std::vector<krc::toolchain::Source>{source("/host/two/src/prog.c", text)},
+        short_root);
+    REQUIRE_MESSAGE(first.ok, first.error);
+    REQUIRE_MESSAGE(second.ok, second.error);
+    CHECK(first.image == second.image);
+}
+
 TEST_CASE("A build from strings leaves the working directory empty") {
     EmptyWorkingDirectory directory;
     REQUIRE_MESSAGE(directory.ok(), directory.message());

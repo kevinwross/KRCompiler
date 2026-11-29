@@ -1120,6 +1120,14 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
     }
     if (!rewritten.empty()) {
         debug_section->data.assign(rewritten.begin(), rewritten.end());
+        // The rewrite shortens records when a source root is supplied; a section
+        // table that kept the pre-rewrite size would name bytes the payload no
+        // longer has, and the image writer lays the next section out from the
+        // payload, not from this field. The KR32 writer records this size, so a
+        // stale one leaks the original absolute path's byte count into the
+        // image -- which made a root-remapped image differ between hosts that
+        // opened the same sources under different absolute paths.
+        debug_section->size = debug_section->data.size();
     }
     image.sections.push_back(std::move(section));
     return true;
