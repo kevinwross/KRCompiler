@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "doctest.h"
@@ -48,6 +49,40 @@ krc::linker::KroObject make_object(std::vector<std::uint8_t> text, std::string s
         relocation.symbol = 1;
         object.relocations.push_back(relocation);
     }
+    return object;
+}
+
+krc::linker::KroSymbol make_symbol(std::string name,
+                                   krc::linker::KroSymbolBinding binding,
+                                   std::uint32_t section, std::uint64_t value) {
+    krc::linker::KroSymbol symbol;
+    symbol.name = std::move(name);
+    symbol.binding = binding;
+    symbol.type = krc::linker::KroSymbolType::Object;
+    symbol.section = section;
+    symbol.value = value;
+    return symbol;
+}
+
+// A one-section object whose `.text` is the whole input. `symbols` are
+// section-relative to that section, the way a compiler emits them.
+krc::linker::KroObject make_text_object(
+    std::vector<std::uint8_t> text, std::vector<krc::linker::KroSymbol> symbols,
+    std::vector<krc::linker::KroRelocation> relocations = {}) {
+    krc::linker::KroObject object;
+    object.target_id = 1;
+    object.pointer_width = 32;
+    object.abi_version = 1;
+    krc::linker::KroSection section;
+    section.name = ".text";
+    section.type = krc::linker::KroSectionType::Text;
+    section.flags = 0x1 | 0x4;
+    section.alignment = 4;
+    section.size = text.size();
+    section.data = std::move(text);
+    object.sections.push_back(std::move(section));
+    object.symbols = std::move(symbols);
+    object.relocations = std::move(relocations);
     return object;
 }
 
@@ -147,6 +182,66 @@ TEST_CASE("linker resolves a forward call within one object") {
     CHECK(image.sections[0].data[1] == 0x00);
     CHECK(image.sections[0].data[2] == 0x01);
     CHECK(image.sections[0].data[3] == 0x00);
+}
+
+TEST_CASE("a weak definition in two objects resolves to the first copy") {
+    // The shape a header-defined type's typeinfo takes when two translation
+    // units include it: each object publishes a weak `twin`, and the second
+    // object relocates to the one it defines. Binding that object's own copy
+    // would give the type two typeinfo addresses, so a throw and its catch in
+    // different objects would never match (krc_run_cross_tu_kr232).
+    using krc::linker::KroRelocation;
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_text_object(
+        {0xA0, 0xA1, 0xA2, 0xA3, 0xB0, 0xB1, 0xB2, 0xB3},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("twin", KroSymbolBinding::Weak, 0, 4)}));
+    KroRelocation relocation;
+    relocation.section = 0;
+    relocation.type = KroRelocationType::Abs32;
+    relocation.width = 4;
+    relocation.offset = 0;
+    relocation.symbol = 0;
+    objects.push_back(make_text_object(
+        {0, 0, 0, 0, 0xC0, 0xC1, 0xC2, 0xC3},
+        {make_symbol("twin", KroSymbolBinding::Weak, 0, 4)}, {relocation}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x00010000;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    REQUIRE_EQ(image.sections.size(), 1);
+    REQUIRE_EQ(image.sections[0].data.size(), 16);
+    // Both `.text` inputs are present in order, so the second object's text
+    // starts at +8 and its own `twin` would be at base + 12.
+    CHECK_EQ(image.sections[0].data[0], 0xA0);
+    CHECK_EQ(image.sections[0].data[4], 0xB0);
+    CHECK_EQ(image.sections[0].data[12], 0xC0);
+    // The relocation was patched to the first object's `twin`, base + 4.
+    CHECK_EQ(image.sections[0].data[8], 0x04);
+    CHECK_EQ(image.sections[0].data[9], 0x00);
+    CHECK_EQ(image.sections[0].data[10], 0x01);
+    CHECK_EQ(image.sections[0].data[11], 0x00);
+}
+
+TEST_CASE("duplicate strong definitions in two objects are rejected") {
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_text_object(
+        {0, 0, 0, 0},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("dup", KroSymbolBinding::Global, 0, 0)}));
+    objects.push_back(make_text_object(
+        {0, 0, 0, 0}, {make_symbol("dup", KroSymbolBinding::Global, 0, 0)}));
+
+    krc::linker::LinkOptions options;
+    krc::linker::LinkedImage image;
+    std::string error;
+    CHECK_FALSE(krc::linker::link_objects(objects, options, image, error));
+    CHECK(error.find("duplicate symbol 'dup'") != std::string::npos);
 }
 
 TEST_CASE("linker rejects undefined entry symbols") {

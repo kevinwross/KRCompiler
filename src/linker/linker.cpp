@@ -648,16 +648,40 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
                 error = "defined symbol has an invalid section";
                 return false;
             }
-            const auto output_section = source_section[object_index][symbol.section];
-            address = image.sections[output_section].address +
-                      offsets[object_index][symbol.section] + symbol.value;
-            return true;
+            // A Local symbol is invisible to the other objects, so the canonical
+            // table cannot hold it and the referencing object's own address is
+            // the only meaning it can have.
+            if (symbol.binding == KroSymbolBinding::Local) {
+                const auto output_section =
+                    source_section[object_index][symbol.section];
+                address = image.sections[output_section].address +
+                          offsets[object_index][symbol.section] + symbol.value;
+                return true;
+            }
+            // A Global or Weak definition resolves through the same canonical
+            // table an undefined reference uses. Binding the referencing
+            // object's own copy would give a duplicate weak definition a second
+            // address, and each object would then bind its own copy - two
+            // typeinfo pointers for one type, so a throw and a catch in
+            // different objects never match (krc_run_cross_tu_kr232).
         }
         const auto found = definitions.find(symbol.name);
         if (found == definitions.end()) {
+            if (symbol.section != kUndefinedSection) {
+                // The only way a visible definition reaches this point is that
+                // section GC dropped its section, which keeps it out of
+                // `definitions`. Failing loudly matches the undefined case; the
+                // alternative would bind an address the image does not contain.
+                error = "symbol '" + symbol.name +
+                        "' is defined but has no address in the image";
+                return false;
+            }
             error = "undefined symbol '" + symbol.name + "'";
             return false;
         }
+        // Synthetic symbols such as `__heap_start` exist only in `definitions`,
+        // so a reference to one takes this path whether or not an object also
+        // defines a symbol of that name.
         address = found->second.address;
         return true;
     };
