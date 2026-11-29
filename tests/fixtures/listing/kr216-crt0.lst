@@ -40,3 +40,8 @@
 0000002F  5700 00                  ld r7, #0
 00000032  73                       sys
 00000033                       
+00000033                       ; unsigned krc_cycles(void) -- R2 carries a C function's result.
+00000033                       .global krc_cycles
+00000033                       krc_cycles:
+00000033  78                       rdcycle
+00000034  70                       ret
