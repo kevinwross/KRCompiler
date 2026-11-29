@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-29T09:38:00-08:00 — catch-copy conformance gate (Windows + Linux), family gate and ARM64
+Revision: 61e6153 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1055/1055
+windows-msvc-release  PASS 1055/1055
+linux-gcc-debug       PASS 786/786
+linux-gcc-release     PASS krc_tests 384/384  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 786/786
+linux-sanitize        PASS 786/786
+family gate           PASS 20/20  (krcompiler debug+release 1055, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 4; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1055/1055, krc_tests 5,791 assertions, kr232 19/19, kr16 66 rows with 2 by-design skips, krdbg gate and fixture drift)
+not verified: cross-host builds that pass absolute paths or compile header-derived code (ADR 0020 recorded-path policy); executed rows of a clean snapshot
+
+This gate closes the five follow-up gaps: handler-exit destruction on all four paths, cross-host determinism measurement plus the `attach_kdbg` size fix, nested copy construction and terminate-on-throwing-copy for by-value handlers, `-fno-rtti` with the plan/ABI/D-052 reconciliation, and the krdbg/kr232 housekeeping. Windows and BitWhiz register 1055 compiler rows; the Linux mirror registers 786 because it has no VM binaries. Still recorded, not fixed: by-value aggregate *argument* copies use the raw ABI copy (nested user copy constructors do not run for `f(x)`), `noexcept` is not modelled generally, `goto` out of a handler runs no cleanups, and the ADR 0027 cleanup-pad base defect remains.
+
+
 2026-11-29T08:50:00-08:00 — follow-up batch host gate (Windows + Linux), family gate and ARM64
 Revision: 9fed491 (the gated tree; this record commit follows it)
 
