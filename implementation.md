@@ -493,6 +493,22 @@ Open items that affect the next milestone:
 Items closed since this section was last revised: the target-descriptor schema ([ADR 0002](docs/decisions/0002-target-descriptor-schema-freeze.md)), the KR32 C ABI ([ADR 0001](docs/decisions/0001-kr32-c-abi-freeze.md)), the KDBG source-path policy ([ADR 0020](docs/decisions/0020-kdbg-source-path-policy.md)), the KR16 ABI appendix ([docs/abi-kr16.md](docs/abi-kr16.md)), and KR216's capability flags. D-050 gated `has_eh` and `has_rtti` on the 16-bit EH descriptor; [ADR 0055](docs/decisions/0055-kr216-exception-descriptor.md) supplies that descriptor, and the profile now has both on.
 
 ## Gate verification
+
+2026-11-29T08:50:00-08:00 — follow-up batch host gate (Windows + Linux), family gate and ARM64
+Revision: 9fed491 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1052/1052
+windows-msvc-release  PASS 1052/1052
+linux-gcc-debug       PASS 785/785
+linux-gcc-release     PASS krc_tests 381/381  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 785/785
+linux-sanitize        PASS 785/785
+family gate           PASS 20/20  (krcompiler debug+release 1052, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 4; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1052/1052, krc_tests 5,765 assertions, kr232 19/19, kr16 66 rows with 2 by-design skips, krdbg gate and fixture drift)
+not verified: cross-host builds that pass absolute paths or compile header-derived code (recorded-path policy, ADR 0020); executed rows of a clean snapshot
+
+This gate covers handler-exit destruction on all four paths, `-fno-rtti` with its documentation reconciliation, the `attach_kdbg` `.debug_info` size fix and the cross-host determinism measurement, plus the krdbg video-window input commits and the two-adapter checker fix. Windows and BitWhiz register 1052 compiler rows; the Linux mirror registers 785 because it has no VM binaries, so executed VM rows run on those two hosts. The pre-existing ADR 0027 cleanup-pad base defect remains reported, not fixed.
+
 ## Cross-host determinism (2026-11-29)
 
 Revision: `f81e653` plus the `attach_kdbg` `.debug_info` size fix. Every artifact below was built
