@@ -39,6 +39,11 @@ private:
     // text, joined by single spaces (ADR 0031, ADR 0032).
     std::vector<std::string> parse_template_argument_list();
     [[nodiscard]] std::unique_ptr<AstNode> parse_declarator(bool allow_abstract);
+    // Parses a parameter list after its "(" has been consumed, through the
+    // closing ")", and returns whether it is a prototype (parameters or
+    // `(void)`). Shared by a function declarator and an in-class constructor
+    // declaration, so both record the same parameter types.
+    bool parse_parameter_list(AstNode& function);
     [[nodiscard]] std::unique_ptr<AstNode> parse_initializer();
     [[nodiscard]] std::unique_ptr<AstNode> parse_initializer_list();
     [[nodiscard]] std::unique_ptr<AstNode> parse_compound_statement();

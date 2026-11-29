@@ -798,6 +798,74 @@ bool Parser::is_typedef_name(std::string_view name) const {
     return typedef_names_.find(std::string(name)) != typedef_names_.end();
 }
 
+bool Parser::parse_parameter_list(AstNode& function) {
+    // The "(" has already been consumed. A constructor declaration used to skip
+    // its parameters and keep only their count, so an out-of-line constructor in
+    // another translation unit was stored with no parameter types: a later
+    // `Game game(&display, ...)` then matched a zero-parameter constructor and
+    // was lowered as aggregate initialization, never calling the constructor
+    // (documentation audit follow-up, stng). Both declarators now share this
+    // parser, so the types travel with every declaration.
+    bool has_prototype = false;
+    if (!check(")")) {
+        has_prototype = true;
+        if (check("void") && peek(1).text == ")") {
+            ++position_;
+        } else {
+            for (;;) {
+                if (match("...")) {
+                    function.labels.emplace_back("variadic");
+                    break;
+                }
+                if (peek().kind == TokenKind::Identifier &&
+                    (peek(1).is(",") || peek(1).is(")"))) {
+                    error(peek(),
+                          "K&R function definitions are not supported; "
+                          "declare each parameter type");
+                    ++position_;
+                    if (match(",")) {
+                        continue;
+                    }
+                    break;
+                }
+                auto parameter = make_ast(AstKind::ParameterDeclaration, peek().location);
+                auto parameter_specifiers = parse_decl_specifiers();
+                if (!parameter_specifiers) {
+                    error(peek(), "expected parameter declaration");
+                    break;
+                }
+                parameter->children.push_back(std::move(parameter_specifiers));
+                // Ts... values declares a parameter pack. The syntax is
+                // accepted here so the diagnostic comes from analysis rather
+                // than from the declarator parser, which cannot describe a
+                // pack at all.
+                if (match("...")) {
+                    parameter->labels.emplace_back("pack");
+                }
+                if (!check(",") && !check(")")) {
+                    auto parameter_declarator = parse_declarator(true);
+                    if (parameter_declarator) {
+                        parameter->children.push_back(std::move(parameter_declarator));
+                    }
+                    if (match("=")) {
+                        auto default_value = parse_assignment_expression();
+                        if (default_value) {
+                            parameter->children.push_back(std::move(default_value));
+                        }
+                    }
+                }
+                function.children.push_back(std::move(parameter));
+                if (match(",")) {
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    expect(")", "after parameter list");
+    return has_prototype;
+}
+
 std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
     int pointer_count = 0;
     bool is_reference = false;
@@ -914,67 +982,9 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         if (match("(")) {
             auto function = make_ast(AstKind::FunctionDeclarator, direct->location);
             function->children.push_back(std::move(direct));
-            bool has_prototype = false;
-            if (!check(")")) {
-                has_prototype = true;
-                if (check("void") && peek(1).text == ")") {
-                    has_prototype = true;
-                    ++position_;
-                } else {
-                    for (;;) {
-                        if (match("...")) {
-                            function->labels.emplace_back("variadic");
-                            break;
-                        }
-                        if (peek().kind == TokenKind::Identifier &&
-                            (peek(1).is(",") || peek(1).is(")"))) {
-                            error(peek(),
-                                  "K&R function definitions are not supported; "
-                                  "declare each parameter type");
-                            ++position_;
-                            if (match(",")) {
-                                continue;
-                            }
-                            break;
-                        }
-                        auto parameter = make_ast(AstKind::ParameterDeclaration, peek().location);
-                        auto parameter_specifiers = parse_decl_specifiers();
-                        if (!parameter_specifiers) {
-                            error(peek(), "expected parameter declaration");
-                            break;
-                        }
-                        parameter->children.push_back(std::move(parameter_specifiers));
-                        // Ts... values declares a parameter pack. The syntax is
-                        // accepted here so the diagnostic comes from analysis
-                        // rather than from the declarator parser, which cannot
-                        // describe a pack at all.
-                        if (match("...")) {
-                            parameter->labels.emplace_back("pack");
-                        }
-                        if (!check(",") && !check(")")) {
-                            auto parameter_declarator = parse_declarator(true);
-                            if (parameter_declarator) {
-                                parameter->children.push_back(std::move(parameter_declarator));
-                            }
-                            if (match("=")) {
-                                auto default_value = parse_assignment_expression();
-                                if (default_value) {
-                                    parameter->children.push_back(std::move(default_value));
-                                }
-                            }
-                        }
-                        function->children.push_back(std::move(parameter));
-                        if (match(",")) {
-                            continue;
-                        }
-                        break;
-                    }
-                }
-            }
-            if (has_prototype) {
+            if (parse_parameter_list(*function)) {
                 function->labels.emplace_back("prototype");
             }
-            expect(")", "after parameter list");
             if (cxx_mode_ && match("->")) {
                 static_cast<void>(parse_type_name());
             }
@@ -1196,26 +1206,19 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
         constructor_declarator->children.push_back(
             make_ast(AstKind::Declarator, location, current_class_name_));
         expect("(", "after the constructor name");
-        if (!check(")")) {
-            // Parameters are skipped, but how many were written decides which
-            // constructor a later construction matches.
+        // Parse the parameters exactly as a function declarator does, so the
+        // declaration carries their types and a call in another translation unit
+        // resolves to it instead of falling back to aggregate initialization.
+        if (parse_parameter_list(*constructor_declarator)) {
             constructor_declarator->labels.push_back("constructor-args");
-            std::size_t depth = 1;
-            std::size_t arity = 1;
-            while (!at_end() && depth > 0) {
-                if (check("(")) {
-                    ++depth;
-                } else if (check(")")) {
-                    --depth;
-                } else if (depth == 1 && check(",")) {
+            std::size_t arity = 0;
+            for (const auto& parameter : constructor_declarator->children) {
+                if (parameter && parameter->kind == AstKind::ParameterDeclaration) {
                     ++arity;
                 }
-                ++position_;
             }
             constructor_declarator->labels.push_back("constructor-arity:" +
                                                      std::to_string(arity));
-        } else {
-            expect(")", "after the constructor parameter list");
         }
         while (check("const") || check("volatile") || check("override") ||
                check("final") || check("noexcept")) {

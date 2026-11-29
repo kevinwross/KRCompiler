@@ -36,7 +36,55 @@ Parsed parse(std::string source) {
     return Parsed{std::move(root), diagnostics.has_errors()};
 }
 
+Parsed parse_cpp(std::string source) {
+    SourceManager sources;
+    DiagnosticEngine diagnostics(sources);
+    const auto file = sources.add_buffer("test.cpp", std::move(source));
+    Preprocessor preprocessor(sources, diagnostics,
+                              krc::target::get_target(krc::target::TargetId::Kr32));
+    auto tokens = preprocessor.preprocess(file);
+    Parser parser(std::move(tokens), diagnostics, sources, true);
+    auto root = parser.parse_translation_unit();
+    return Parsed{std::move(root), diagnostics.has_errors()};
+}
+
 }  // namespace
+
+TEST_CASE("a constructor declaration records its parameter types") {
+    // The declaration used to keep only the arity, so a call in another
+    // translation unit could not match it and became aggregate initialization.
+    const auto result = parse_cpp("struct T { explicit T(int a, double b); };\n");
+    CHECK_FALSE(result.had_errors);
+    REQUIRE(result.root);
+
+    const krc::frontend::AstNode* constructor = nullptr;
+    const auto visit = [&](const auto& self, const krc::frontend::AstNode& node) -> void {
+        if (node.kind == AstKind::MemberDeclaration && node.children.size() == 2) {
+            const auto* declarator = node.children[1].get();
+            if (declarator != nullptr && declarator->kind == AstKind::FunctionDeclarator) {
+                for (const auto& label : declarator->labels) {
+                    if (label == "constructor") {
+                        constructor = declarator;
+                    }
+                }
+            }
+        }
+        for (const auto& child : node.children) {
+            if (child) {
+                self(self, *child);
+            }
+        }
+    };
+    visit(visit, *result.root);
+    REQUIRE(constructor != nullptr);
+    std::size_t parameters = 0;
+    for (const auto& child : constructor->children) {
+        if (child && child->kind == AstKind::ParameterDeclaration) {
+            ++parameters;
+        }
+    }
+    CHECK(parameters == 2);
+}
 
 TEST_CASE("parser accepts a simple function definition") {
     const auto result = parse("int main(void) { return 0; }\n");
