@@ -371,7 +371,7 @@ std::string eliminate_dead_register_definitions(std::string_view assembly) {
         std::string line;
         std::string text(assembly);
         std::size_t start = 0;
-        while (start <= text.size()) {
+        while (start < text.size()) {
             const auto end = text.find('\n', start);
             line = text.substr(start, end == std::string::npos
                                           ? std::string::npos
@@ -453,7 +453,7 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
     {
         std::string text(assembly);
         std::size_t start = 0;
-        while (start <= text.size()) {
+        while (start < text.size()) {
             const auto end = text.find('\n', start);
             lines.push_back(text.substr(start, end == std::string::npos
                                                    ? std::string::npos
@@ -551,7 +551,7 @@ std::string eliminate_dead_frame_stores(std::string_view assembly) {
     {
         std::string text(assembly);
         std::size_t start = 0;
-        while (start <= text.size()) {
+        while (start < text.size()) {
             const auto end = text.find('\n', start);
             lines.push_back(text.substr(start, end == std::string::npos
                                                    ? std::string::npos
@@ -615,7 +615,7 @@ std::string forward_frame_loads_across_blocks(std::string_view assembly) {
     {
         std::string text(assembly);
         std::size_t start = 0;
-        while (start <= text.size()) {
+        while (start < text.size()) {
             const auto end = text.find('\n', start);
             lines.push_back(text.substr(start, end == std::string::npos
                                                    ? std::string::npos
@@ -628,6 +628,11 @@ std::string forward_frame_loads_across_blocks(std::string_view assembly) {
     }
 
     auto flow = machine::build_control_flow(lines, analyze);
+    // See reuse_frame_addresses_across_blocks: a flow with no blocks is a
+    // function-free translation unit, and there is nothing to analyse.
+    if (flow.blocks.empty()) {
+        return std::string(assembly);
+    }
     using State = std::map<int, int>;
     const auto invalidate = [](State& state, int register_number) {
         for (auto entry = state.begin(); entry != state.end();) {
@@ -788,7 +793,7 @@ std::string reuse_frame_addresses_across_blocks(std::string_view assembly) {
     {
         std::string text(assembly);
         std::size_t start = 0;
-        while (start <= text.size()) {
+        while (start < text.size()) {
             const auto end = text.find('\n', start);
             lines.push_back(text.substr(start, end == std::string::npos
                                                    ? std::string::npos
@@ -801,6 +806,13 @@ std::string reuse_frame_addresses_across_blocks(std::string_view assembly) {
     }
 
     auto flow = machine::build_control_flow(lines, analyze);
+    // A translation unit with no function emits only directives, so the CFG has
+    // no blocks and there is nothing to analyse. Return the text unchanged rather
+    // than indexing an empty flow (which is out of range, and used to abort the
+    // debug build) or running a fixed point over zero blocks.
+    if (flow.blocks.empty()) {
+        return std::string(assembly);
+    }
     const auto transfer = [&](const machine::TextBlock& block,
                               FrameAddressState state, std::vector<bool>* dead,
                               std::vector<std::string>* replacements) {
@@ -947,7 +959,7 @@ std::string fold_frame_addresses_to_lea(std::string_view assembly) {
     {
         std::string text(assembly);
         std::size_t start = 0;
-        while (start <= text.size()) {
+        while (start < text.size()) {
             const auto end = text.find('\n', start);
             lines.push_back(text.substr(start, end == std::string::npos
                                                    ? std::string::npos

@@ -153,6 +153,56 @@ if(TARGET krc)
     set_tests_properties(krc_kr232_frame PROPERTIES
         PASS_REGULAR_EXPRESSION "enter #0, #0")
 
+    # A translation unit with no function emits no instruction block. The kr232
+    # backend's cross-block text passes indexed the CFG's first block
+    # unconditionally, so `-S` and `-c` stopped at a debug assertion (a modal
+    # dialog, which never exits) before writing anything; the other targets have
+    # no block-indexing pass and completed. Both inputs must emit for every
+    # target: the -S rows assert the file exists and is non-empty, and a failed
+    # object write makes krc exit non-zero, so the -c rows' exit status covers
+    # the output as well.
+    foreach(no_function_target IN ITEMS kr32 kr16 kr216 kr232)
+        add_test(NAME krc_empty_translation_unit_asm_${no_function_target}
+            COMMAND ${CMAKE_COMMAND}
+                    -DEXE=$<TARGET_FILE:krc>
+                    -DTARGET=${no_function_target}
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/empty_translation_unit.c
+                    -DOUT=${KRC_TEST_OUTPUT_DIR}/empty_translation_unit.${no_function_target}.s
+                    "-DEXPECT=target ${no_function_target}"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
+        add_test(NAME krc_global_only_asm_${no_function_target}
+            COMMAND ${CMAKE_COMMAND}
+                    -DEXE=$<TARGET_FILE:krc>
+                    -DTARGET=${no_function_target}
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_only.c
+                    -DOUT=${KRC_TEST_OUTPUT_DIR}/global_only.${no_function_target}.s
+                    "-DEXPECT=target ${no_function_target}"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
+        add_test(NAME krc_empty_translation_unit_object_${no_function_target}
+            COMMAND $<TARGET_FILE:krc> -c --emit-object
+                    "--target=${no_function_target}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/empty_translation_unit.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/empty_translation_unit.${no_function_target}.kro")
+        add_test(NAME krc_global_only_object_${no_function_target}
+            COMMAND $<TARGET_FILE:krc> -c --emit-object
+                    "--target=${no_function_target}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_only.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/global_only.${no_function_target}.kro")
+    endforeach()
+
+    # The six kr232 cross-block text passes each appended a phantom empty final
+    # line, so the emitted -O1 assembly ended with seven newlines where -O0's
+    # ended with one; the assembler hashes the whole text, so the extra lines
+    # leaked into the object's debug-label prefix and build ID. One row holds
+    # every level to a single trailing newline and requires the levels to agree.
+    add_test(NAME krc_kr232_assembly_trailing_newline
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DTARGET=kr232
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_min.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_assembly_trailing_newline
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/check_assembly_trailing_newline.cmake)
+
     # The two kr232 containers the dump and executed rows read are build output:
     # they are compiled and linked here from their sources, with the source root
     # named so the debug data carries a relative path.
