@@ -494,6 +494,21 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-29T00:59:00-08:00 — host gate (Windows + Linux) and family gate, M6
+Revision: 1e64dad (the gated tree, committed after the run)
+
+windows-msvc-debug    PASS 1030/1030
+windows-msvc-release  PASS 1030/1030  (full suite, 112 s)
+linux-gcc-debug       PASS 763/763
+linux-gcc-release     PASS krc_tests 376/376  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 763/763
+linux-sanitize        PASS 763/763
+family gate           PASS 20/20  (krcompiler debug+release 1030, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 4; Linux half 763/763 per tree and krdbg two-adapter 53/53)
+not verified: Linux ARM64, cross-host byte-identical determinism (Windows vs BitWhiz)
+
+The Windows rows register the executed VM rows, so they carry 1030 tests; the Linux mirror has no VM binaries and registers 763, which is compile, link, unit and the krdbg adapter suite on GCC/Clang and the sanitizer. The M6 exception rows themselves execute on Windows, where the KR232 VM is present: exceptions 42, cleanup 42, uncaught 134, weak override 97, pad-entry SP restore 26, cross-TU 37, catch forms 42, missing-eh link and no-.cpp_except rows all pass. krdbg's committed KR232 fixtures were regenerated for the capability flip; its Windows and Linux breakpoint/variables goldens were re-recorded and the two-adapter suite passes on both hosts. The release rows were included because M6 closes a milestone.
+
+
 2026-11-27T09:10:46-08:00 — family gate, Windows host inside Developer PowerShell
 Revision: 962992f (the gated tree, committed after the run)
 
