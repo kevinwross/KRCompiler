@@ -273,7 +273,11 @@ header, so the object pointer — including the entry register R2 — is
 helpers for the header: `__cxa_allocate_exception`, `__cxa_free_exception`,
 `__cxa_begin_catch`, `__cxa_end_catch`, `__cxa_rethrow` and `__krc_eh_matches`.
 A catch clause matches through `__krc_eh_matches(thrown_typeinfo, &_ZTI<T>)`,
-which walks the single-inheritance typeinfo chain.
+which walks the single-inheritance typeinfo chain. When the handler exits,
+`__cxa_end_catch` calls the header's destructor with `header + 16` before
+releasing the object, so the exception object is destroyed exactly once at the
+end of its catch body (C++ [except.ctor]); a throw or rethrow out of a handler
+leaves the destructor to the handler that finally exits.
 
 **Unwinder and runtime split.** `targets/kr232/runtime/eh.s` provides
 `__cxa_throw`, `_Unwind_Resume`, `__krc_eh_lookup(pc)` and the walk:

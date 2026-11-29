@@ -890,7 +890,14 @@ void __cxa_end_catch(void) {
     if (header == 0) {
         return;
     }
+    // The exception object's destructor runs when the last handler for it
+    // exits, before the object is released (C++ [except.ctor]). The unwinder
+    // stores that destructor at header + 4 and the object at header + 16.
+    void (*destructor)(void *) = *(void (**)(void *))(header + 4);
     __krc_current_exception = *(unsigned char **)(header + 8);
+    if (destructor != 0) {
+        destructor(header + 16);
+    }
     free(header);
 }
 
