@@ -977,3 +977,28 @@ int main() { S s; s.clear(); return s.a; }
     CHECK(body.find("load ptr<%S>, %this.addr") == std::string::npos);
     CHECK(body.find("store ptr<%S> %this, %this.addr") != std::string::npos);
 }
+
+TEST_CASE("a static const char pointer holds the literal's address") {
+    // The address used to be written by a run-time store in this translation
+    // unit's __krc_init_globals, which only runs for the file that defines main;
+    // a pointer in any other file stayed null and the first strcpy faulted.
+    const auto generated = generate_for(
+        "static const char* kEnt = \"<*>\";\n"
+        "const char* entity(void) { return kEnt; }\n",
+        krc::target::TargetId::Kr32, false);
+    REQUIRE(generated.module);
+    const krc::ir::GlobalVariable* pointer = nullptr;
+    for (const auto& global : generated.module->globals()) {
+        if (global->name == "kEnt") {
+            pointer = global.get();
+        }
+    }
+    REQUIRE(pointer != nullptr);
+    REQUIRE(pointer->initializer != nullptr);
+    CHECK(pointer->initializer->kind == krc::ir::ValueKind::ConstantAddressArray);
+    const auto* addresses =
+        static_cast<const krc::ir::ConstantAddressArray*>(pointer->initializer);
+    REQUIRE(addresses->elements.size() == 1);
+    REQUIRE(addresses->elements.front() != nullptr);
+    CHECK(addresses->elements.front()->kind == krc::ir::ValueKind::Global);
+}

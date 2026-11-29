@@ -1508,9 +1508,16 @@ bool Verifier::verify(const Module& module, std::string& error) const {
             const bool pointer_elements =
                 constant->type && constant->type->element &&
                 constant->type->element->kind == TypeKind::Pointer;
-            if (!constant->type || constant->type->kind != TypeKind::Array ||
-                (!word_elements && !pointer_elements) ||
-                addresses.elements.size() != constant->type->count) {
+            // A scalar pointer global initialised with one address (a string
+            // literal) is the one-element form: the storage is a word, so there is
+            // no array type to compare against, and exactly one element fills it.
+            const bool scalar_pointer =
+                constant->type && constant->type->kind == TypeKind::Pointer &&
+                addresses.elements.size() == 1;
+            if (!scalar_pointer &&
+                (!constant->type || constant->type->kind != TypeKind::Array ||
+                 (!word_elements && !pointer_elements) ||
+                 addresses.elements.size() != constant->type->count)) {
                 return fail("address-array constant has an invalid type or length");
             }
             for (const auto* element : addresses.elements) {

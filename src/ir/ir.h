@@ -172,7 +172,9 @@ struct ConstantDataArray final : Constant {
 
 // An array of word-sized addresses: each element is a Function, a global, or a
 // null/zero word. The backend emits one relocated word per element, which is
-// how a vtable or typeinfo table names what it points at.
+// how a vtable or typeinfo table names what it points at. A scalar pointer
+// initialised with one address (a string literal) uses a pointer type and one
+// element: the word is the whole object.
 struct ConstantAddressArray final : Constant {
     std::vector<Value*> elements;
 };

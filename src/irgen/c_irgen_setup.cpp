@@ -980,6 +980,26 @@ void CIRGen::generate_global_constructors() {
                 module_->constant_int(info.global->element_type, constant);
             continue;
         }
+        // A pointer to a string literal is a constant address, so it belongs in
+        // the object's data, not in a run-time store. The store lived in this
+        // translation unit's own `__krc_init_globals`, and only the TU that
+        // defines `main` gets that function called: a `static const char*` in any
+        // other file was left null and the first strcpy through it faulted.
+        if (info.global->element_type &&
+            info.global->element_type->kind == ir::TypeKind::Pointer &&
+            info.expression->kind == frontend::AstKind::StringLiteral) {
+            auto text = decode_string(info.expression->text);
+            text.push_back(0);
+            const auto string_type = module_->types().array_type(
+                module_->types().int_type(8, true), text.size());
+            auto* string_global = module_->add_global(
+                ".str." + std::to_string(string_counter_++), string_type, true, 1);
+            string_global->initializer = module_->constant_data_array(
+                string_type, std::vector<std::uint8_t>(text.begin(), text.end()));
+            info.global->initializer = module_->constant_address_array(
+                info.global->element_type, {string_global});
+            continue;
+        }
         auto value = emit_expression(*info.expression);
         if (!value.value) {
             continue;
