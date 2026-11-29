@@ -84,6 +84,11 @@ struct Options {
     // it, which rejects `throw`, `try`, and `catch` and makes code generation
     // emit no `.cpp_except` section or cleanup landing pads.
     bool exceptions = true;
+    // Run-time type information. True is the language default; `-fno-rtti`
+    // clears it, which rejects `typeid` and `dynamic_cast` and makes code
+    // generation clear each vtable's reserved RTTI word and omit the class
+    // typeinfo that only those two constructs would consume.
+    bool rtti = true;
     // Emit the textual `.debug_info` bridge into a produced object. It is the
     // input `attach_kdbg` converts while linking, and the bridge remains until
     // the debuggers consume KDBG directly (ADR 0008, ADR 0009).

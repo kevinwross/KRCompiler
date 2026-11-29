@@ -36,6 +36,7 @@ void print_usage(std::ostream& out) {
         << "  -std=c11               Compile as C11 (the default)\n"
         << "  -std=c++17             Compile as C++ (also c++11, c++14)\n"
         << "  -fno-exceptions        Reject throw, try, and catch; no exception metadata\n"
+        << "  -fno-rtti              Reject typeid and dynamic_cast; no RTTI metadata\n"
         << "  -fsyntax-only          Preprocess, parse, and check only\n"
         << "  -E                     Preprocess only, to stdout\n"
         << "  --dump-ast             Print the parsed AST\n"
@@ -479,6 +480,9 @@ int main(int argc, char** argv) {
     // Exception handling is on unless `-fno-exceptions` is given, which makes
     // the front end reject `throw`, `try`, and `catch`.
     bool exceptions = true;
+    // Run-time type information is on unless `-fno-rtti` is given, which makes
+    // the front end reject `typeid` and `dynamic_cast`.
+    bool rtti = true;
     std::string output_path;
     std::string sysroot_path = KRC_SYSROOT_DIR;
 
@@ -532,6 +536,10 @@ int main(int argc, char** argv) {
         }
         if (argument == "-fno-exceptions") {
             exceptions = false;
+            continue;
+        }
+        if (argument == "-fno-rtti") {
+            rtti = false;
             continue;
         }
         if (argument == "-fsyntax-only") {
@@ -738,6 +746,7 @@ int main(int argc, char** argv) {
     options.target = to_target(*target_id);
     options.cxx = cxx_mode;
     options.exceptions = exceptions;
+    options.rtti = rtti;
     options.optimize = optimization;
     options.include_paths = include_paths;
     if (emit_assembly || emit_object) {

@@ -376,6 +376,14 @@ public:
                            bool declaration = false);
     GlobalVariable* add_global(std::string name, TypePtr element_type, bool constant = false,
                                std::uint32_t alignment = 0);
+    // Removes a definition the module owns. The caller must first rewrite every
+    // initializer and instruction operand that named it: the module does not
+    // track references, and a dangling name reaches the backend as an undefined
+    // symbol.
+    void remove_global(GlobalVariable* global);
+    // Removes a constant the module owns, such as a removed global's initializer.
+    // The caller must ensure nothing else names it.
+    void remove_constant(Constant* constant);
     ConstantInt* constant_int(TypePtr type, std::int64_t value);
     ConstantFloat* constant_float(TypePtr type, double value);
     ConstantNull* constant_null(TypePtr type);

@@ -734,6 +734,18 @@ GlobalVariable* Module::add_global(std::string name, TypePtr element_type, bool 
     return result;
 }
 
+void Module::remove_global(GlobalVariable* global) {
+    std::erase_if(globals_, [global](const auto& candidate) {
+        return candidate.get() == global;
+    });
+}
+
+void Module::remove_constant(Constant* constant) {
+    std::erase_if(constants_, [constant](const auto& candidate) {
+        return candidate.get() == constant;
+    });
+}
+
 ConstantInt* Module::constant_int(TypePtr type, std::int64_t value) {
     auto constant = std::make_unique<ConstantInt>();
     constant->kind = ValueKind::ConstantInt;

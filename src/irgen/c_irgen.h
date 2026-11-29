@@ -22,10 +22,12 @@ class CIRGen {
 public:
     // `exceptions` is false under `-fno-exceptions`: no cleanup landing pad is
     // created, so a translation unit that never throws carries no `.cpp_except`
-    // section even when it has objects with destructors.
+    // section even when it has objects with destructors. `rtti` is false under
+    // `-fno-rtti`: the vtable's reserved RTTI word is cleared and the class
+    // typeinfo that nothing else names is not emitted.
     CIRGen(frontend::Sema& sema, const frontend::AstNode& translation_unit,
            const target::TargetProfile& profile, frontend::DiagnosticEngine& diagnostics,
-           bool exceptions = true);
+           bool exceptions = true, bool rtti = true);
 
     [[nodiscard]] std::unique_ptr<ir::Module> generate();
     [[nodiscard]] bool had_error() const { return had_error_; }
@@ -150,9 +152,45 @@ private:
         std::size_t covered = 0;
     };
     std::vector<CleanupPad> cleanup_pads_;
+    // A catch handler that leaves by a new exception must end its own catch
+    // (`__cxa_end_catch`, which destroys the exception object) after the
+    // handler's automatic objects have been destroyed and before the new
+    // exception propagates. A `throw;` rethrow must not: the same exception
+    // object continues to the outer handler, which destroys it (ADR 0065
+    // errata item 4). Each catch handler owns one exit pad, reached from the
+    // cleanup pads of its body; the pad compares the unwinding object with the
+    // handler's own (saved at entry) to tell the two exits apart.
+    struct CatchExitPad {
+        ir::BasicBlock* block = nullptr;
+        ir::BasicBlock* enclosing = nullptr;
+        // The exception object the handler caught, saved at handler entry.
+        ir::Value* saved_exception = nullptr;
+        // How many entries of local_cleanups_ the chain outside this pad
+        // covers: the objects alive before the handler was entered. A pad whose
+        // enclosing pad is this one starts from here, so the handler's exit pad
+        // does not make a body pad take the enclosing scopes' objects.
+        std::size_t covered = 0;
+    };
+    std::vector<CatchExitPad> catch_exit_pads_;
+    // One entry per catch handler whose body is being emitted, innermost last:
+    // where its parameter and locals start in local_cleanups_ and the pad its
+    // unwinding continues into. A `return` inside a handler destroys those
+    // locals and then ends the catch before the function returns.
+    struct CatchHandler {
+        std::size_t mark = 0;
+        ir::BasicBlock* enclosing = nullptr;
+    };
+    std::vector<CatchHandler> catch_handlers_;
     // Emits every pad's landing pad, its destructors, and its resume, once the
     // function's blocks are known.
     void emit_cleanup_pads();
+    // Emits each catch exit pad: end the old catch for a new exception, or
+    // continue the same exception for a rethrow of it.
+    void emit_catch_exit_pads(
+        const std::unordered_set<const ir::BasicBlock*>& targeted);
+    // A return out of catch handlers destroys the handler's automatic objects
+    // (reverse construction order) and then ends each catch, innermost first.
+    void emit_return_cleanups();
     // Creates the current scope's pad on its first destructible local, so a
     // call before that point is still protected by the enclosing pad.
     void note_scope_cleanup();
@@ -291,6 +329,7 @@ private:
     const target::TargetProfile& profile_;
     frontend::DiagnosticEngine& diagnostics_;
     bool exceptions_enabled_ = true;
+    bool rtti_enabled_ = true;
     std::unique_ptr<ir::Module> module_;
     std::unordered_map<std::string, ir::Function*> functions_;
     std::unordered_map<std::string, std::vector<ir::Function*>> class_constructors_;
@@ -341,6 +380,10 @@ private:
     [[nodiscard]] ir::Function* vtable_slot_implementation(
         const frontend::RecordInfo& record, std::string_view slot);
     void finalize_vtables();
+    // `-fno-rtti`'s code-generation half: clear the reserved RTTI word of every
+    // vtable (the word stays, so the layout and the vptr offset do not move) and
+    // drop the `_ZTI`/`_ZTS` globals that no `throw`/`catch` metadata names.
+    void suppress_rtti_metadata();
     struct PendingVtable {
         const frontend::RecordInfo* record = nullptr;
         ir::GlobalVariable* table = nullptr;

@@ -21,9 +21,10 @@ public:
     // `exceptions` is false when the translation unit is compiled with
     // `-fno-exceptions`: a `throw` or `try` statement is then rejected rather
     // than lowered, so the diagnostic comes from the front end and not from a
-    // backend that cannot unwind.
+    // backend that cannot unwind. `rtti` is false under `-fno-rtti`: a `typeid`
+    // expression or a `dynamic_cast` is rejected for the same reason.
     Sema(DiagnosticEngine& diagnostics, const target::TargetProfile& profile,
-         bool cxx_mode = false, bool exceptions = true);
+         bool cxx_mode = false, bool exceptions = true, bool rtti = true);
     ~Sema();
 
     void analyze(const AstNode& translation_unit);
@@ -361,6 +362,8 @@ private:
     bool cxx_mode_ = false;
     // True unless `-fno-exceptions` selected this translation unit.
     bool exceptions_enabled_ = true;
+    // True unless `-fno-rtti` selected this translation unit.
+    bool rtti_enabled_ = true;
 
     TypePtr void_type_;
     TypePtr bool_type_;

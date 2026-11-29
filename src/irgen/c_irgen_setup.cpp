@@ -4,9 +4,9 @@ namespace krc::irgen {
 
 CIRGen::CIRGen(frontend::Sema& sema, const frontend::AstNode& translation_unit,
                const target::TargetProfile& profile, frontend::DiagnosticEngine& diagnostics,
-               bool exceptions)
+               bool exceptions, bool rtti)
     : sema_(sema), unit_(translation_unit), profile_(profile), diagnostics_(diagnostics),
-      exceptions_enabled_(exceptions),
+      exceptions_enabled_(exceptions), rtti_enabled_(rtti),
       module_(std::make_unique<ir::Module>(profile.id)), builder_(module_->types()) {}
 
 bool CIRGen::is_referenced(ir::Function* target) const {
@@ -97,9 +97,100 @@ std::unique_ptr<ir::Module> CIRGen::generate() {
     }
     generate_global_constructors();
     finalize_vtables();
+    if (!rtti_enabled_) {
+        suppress_rtti_metadata();
+    }
     sema_.break_cycles();
     function_ast_types_.clear();
     return std::move(module_);
+}
+
+// `-fno-rtti`'s code-generation half. A vtable's word 0 is the reserved RTTI
+// word: the vptr points at word 1, so the word stays in place whatever it holds
+// (ADR 0025) and is cleared to zero -- the reserved slot is the layout, the
+// typeinfo in it is the RTTI. With the word clear, a `_ZTI`/`_ZTS` pair is named
+// only by `throw`/`catch` metadata, which still needs it for matching; the pairs
+// nothing names are removed rather than emitted as dead weak data.
+void CIRGen::suppress_rtti_metadata() {
+    const auto is_metadata = [](std::string_view name) {
+        return name.starts_with("_ZTI") || name.starts_with("_ZTS");
+    };
+    const auto zero = module_->constant_int(int_type(), 0);
+    for (const auto& global : module_->globals()) {
+        if (!global || !global->name.starts_with("_ZTV") || !global->initializer ||
+            global->initializer->kind != ir::ValueKind::ConstantAddressArray) {
+            continue;
+        }
+        auto* words = static_cast<ir::ConstantAddressArray*>(global->initializer);
+        if (!words->elements.empty()) {
+            // Word 0 is the typeinfo address and word 1 starts the virtual
+            // slots, so clearing the former does not move the latter.
+            words->elements[0] = zero;
+        }
+    }
+
+    // Decide what survives by reachability, not by a single reference count: a
+    // live `_ZTI` names its own `_ZTS` and its base's `_ZTI`, so removing one
+    // layer exposes the next and one pass would strand the ones behind it.
+    // Roots are every global that is not class metadata plus every global an
+    // instruction names (`throw` and `catch` bitcast `_ZTI<T>` into their
+    // argument).
+    std::unordered_set<const ir::GlobalVariable*> live;
+    std::vector<const ir::GlobalVariable*> pending;
+    const auto mark = [&](const ir::GlobalVariable* global) {
+        if (global && live.insert(global).second) {
+            pending.push_back(global);
+        }
+    };
+    for (const auto& global : module_->globals()) {
+        if (global && !is_metadata(global->name)) {
+            mark(global.get());
+        }
+    }
+    for (const auto& function : module_->functions()) {
+        for (const auto& block : function->blocks) {
+            for (const auto& instruction : block->instructions) {
+                for (const auto* operand : instruction->operands) {
+                    if (operand && operand->kind == ir::ValueKind::Global) {
+                        mark(static_cast<const ir::GlobalVariable*>(operand));
+                    }
+                }
+            }
+        }
+    }
+    while (!pending.empty()) {
+        const auto* global = pending.back();
+        pending.pop_back();
+        if (!global->initializer ||
+            global->initializer->kind != ir::ValueKind::ConstantAddressArray) {
+            continue;
+        }
+        const auto* words = static_cast<const ir::ConstantAddressArray*>(global->initializer);
+        for (const auto* element : words->elements) {
+            if (element && element->kind == ir::ValueKind::Global) {
+                mark(static_cast<const ir::GlobalVariable*>(element));
+            }
+        }
+    }
+
+    std::vector<ir::GlobalVariable*> dead;
+    for (const auto& global : module_->globals()) {
+        if (!global || !is_metadata(global->name) || live.count(global.get()) != 0) {
+            continue;
+        }
+        dead.push_back(global.get());
+    }
+    for (auto* global : dead) {
+        // Drop the initializer with the definition: a module-owned constant left
+        // behind would keep naming the removed globals, and the verifier reads
+        // every constant in the module, not only the reachable ones.
+        auto* initializer = global->initializer;
+        module_->remove_global(global);
+        if (initializer && (initializer->kind == ir::ValueKind::ConstantAddressArray ||
+                            initializer->kind == ir::ValueKind::ConstantDataArray)) {
+            module_->remove_constant(static_cast<ir::Constant*>(initializer));
+        }
+    }
 }
 
 ir::Function* CIRGen::ensure_default_constructor(

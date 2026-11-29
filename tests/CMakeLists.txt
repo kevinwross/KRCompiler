@@ -2470,6 +2470,47 @@ if(TARGET krc)
     set_tests_properties(krc_cxx_no_exceptions_clean PROPERTIES
         PASS_REGULAR_EXPRESSION "Guard_dtor")
 
+    # -fno-rtti: `typeid` and `dynamic_cast` are front-end diagnostics that name
+    # the flag, and a polymorphic program that uses neither still reaches code
+    # generation. The clean row's FAIL_REGULAR_EXPRESSION is the suppression
+    # assertion: the vtable is still emitted -- the reserved RTTI word remains in
+    # the layout -- but the class's `_ZTI`/`_ZTS` pair is not emitted, because
+    # nothing but virtual dispatch needs the class metadata.
+    add_test(NAME krc_cxx_no_rtti_typeid
+        COMMAND $<TARGET_FILE:krc> -fno-rtti -c
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_rtti_typeid.cpp"
+                -o "${KRC_TEST_OUTPUT_DIR}/no_rtti_typeid.kro")
+    set_tests_properties(krc_cxx_no_rtti_typeid PROPERTIES
+        PASS_REGULAR_EXPRESSION "RTTI is disabled by -fno-rtti")
+
+    add_test(NAME krc_cxx_no_rtti_dynamic_cast
+        COMMAND $<TARGET_FILE:krc> -fno-rtti -c
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_rtti_dynamic_cast.cpp"
+                -o "${KRC_TEST_OUTPUT_DIR}/no_rtti_dynamic_cast.kro")
+    set_tests_properties(krc_cxx_no_rtti_dynamic_cast PROPERTIES
+        PASS_REGULAR_EXPRESSION "RTTI is disabled by -fno-rtti")
+
+    add_test(NAME krc_cxx_no_rtti_clean
+        COMMAND ${CMAKE_COMMAND} "-DKRC=$<TARGET_FILE:krc>"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_rtti_clean.cpp"
+                "-DFLAGS=-fno-rtti"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/emit_asm.cmake")
+    set_tests_properties(krc_cxx_no_rtti_clean PROPERTIES
+        PASS_REGULAR_EXPRESSION "_ZTV"
+        FAIL_REGULAR_EXPRESSION "_ZTI")
+
+    # The KR232 form of the same claim: its four-byte reserved RTTI word stays in
+    # the vtable (the vptr is the next word) with a zero in it, and no `_ZTI` is
+    # emitted for a class that neither throws nor is caught.
+    add_test(NAME krc_cxx_no_rtti_clean_kr232
+        COMMAND ${CMAKE_COMMAND} "-DKRC=$<TARGET_FILE:krc>"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_rtti_clean.cpp"
+                "-DTARGET=kr232" "-DFLAGS=-fno-rtti"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/emit_asm.cmake")
+    set_tests_properties(krc_cxx_no_rtti_clean_kr232 PROPERTIES
+        PASS_REGULAR_EXPRESSION "_ZTV"
+        FAIL_REGULAR_EXPRESSION "_ZTI")
+
     add_test(NAME krc_link_aggregate_arguments
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2516,6 +2557,10 @@ if(TARGET krc)
     add_test(NAME krc_help_lists_no_exceptions COMMAND $<TARGET_FILE:krc> --help)
     set_tests_properties(krc_help_lists_no_exceptions PROPERTIES
         PASS_REGULAR_EXPRESSION "-fno-exceptions")
+
+    add_test(NAME krc_help_lists_no_rtti COMMAND $<TARGET_FILE:krc> --help)
+    set_tests_properties(krc_help_lists_no_rtti PROPERTIES
+        PASS_REGULAR_EXPRESSION "-fno-rtti")
 
     add_test(NAME krc_c_syntax_hello
         COMMAND $<TARGET_FILE:krc> -fsyntax-only

@@ -21,6 +21,11 @@ namespace {
 constexpr std::string_view kExceptionsDisabled =
     "exception handling is disabled by -fno-exceptions";
 
+// The diagnostic a `typeid` expression or a `dynamic_cast` gets when
+// `-fno-rtti` is in force. One message for both, as GCC uses one flag name for
+// both rejections.
+constexpr std::string_view kRttiDisabled = "RTTI is disabled by -fno-rtti";
+
 bool is_declarator_kind(AstKind kind) {
     return kind == AstKind::Declarator || kind == AstKind::PointerDeclarator ||
            kind == AstKind::ReferenceDeclarator ||
@@ -88,9 +93,9 @@ bool declarator_has_label(const AstNode& declarator, const std::string& label) {
 }  // namespace
 
 Sema::Sema(DiagnosticEngine& diagnostics, const target::TargetProfile& profile,
-           bool cxx_mode, bool exceptions)
+           bool cxx_mode, bool exceptions, bool rtti)
     : diagnostics_(diagnostics), profile_(profile), cxx_mode_(cxx_mode),
-      exceptions_enabled_(exceptions) {
+      exceptions_enabled_(exceptions), rtti_enabled_(rtti) {
     void_type_ = make_builtin(TypeKind::Void);
     bool_type_ = make_builtin(TypeKind::Bool, true);
     char_type_ = make_builtin(TypeKind::Char, profile_.char_unsigned);
@@ -4409,6 +4414,10 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             const auto target = analyze_type_name(*expression.children[0]);
             if (!expression.labels.empty() &&
                 expression.labels.front() == "dynamic_cast") {
+                if (!rtti_enabled_) {
+                    error(expression.location, std::string(kRttiDisabled));
+                    return target;
+                }
                 check_dynamic_cast(expression, target, operand_type);
                 // IR generation cannot re-analyse after the scopes are gone.
                 cast_targets_[&expression] = target;
@@ -4429,6 +4438,12 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             operand_type = analyze_expression(operand);
         }
         typeid_operands_[&expression] = operand_type;
+        // `-fno-rtti` rejects the construct after the operand is analysed so the
+        // surrounding expression still has its type and one diagnostic names the
+        // flag. Code generation is not reached once an error is reported.
+        if (!rtti_enabled_) {
+            error(expression.location, std::string(kRttiDisabled));
+        }
         if (const auto info = type_named("std::type_info")) {
             return info;
         }
