@@ -595,6 +595,12 @@ if(TARGET krc)
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A virtual call through a base pointer reaches the override: 2, not 4.
+        # Now that kKr232.has_eh is true (ADR 0065), the destructor-bearing C++
+        # units below emit cleanup landing pads that reference _Unwind_Resume.
+        # These three programs never throw, so they link fileio_full.s, whose
+        # weak _Unwind_Resume and __krc_current_exception definitions are the
+        # documented non-throwing-program runtime and keep the program
+        # unwinder-free.
         add_test(NAME krc_kr232_run_virtual
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -602,6 +608,7 @@ if(TARGET krc)
                     -DVM=${KRC_KR232_VM}
                     -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_virtual.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_virtual
                     -DEXPECT_EXIT=2
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
@@ -615,6 +622,7 @@ if(TARGET krc)
                     -DVM=${KRC_KR232_VM}
                     -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_typeinfo.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_typeinfo
                     -DEXPECT_EXIT=0
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
@@ -648,9 +656,219 @@ if(TARGET krc)
                     -DVM=${KRC_KR232_VM}
                     -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cpp.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_cpp
                     -DEXPECT_EXIT=17
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # --- C++ exception handling, KR232 (ADR 0065; kr232-plan §15) --------
+        # Every row in this group links libc_full, fileio_full and eh.s.
+        # libc_full's __cxa_* helpers reference _Unwind_Resume and
+        # __krc_current_exception; fileio_full defines both weakly and eh.s
+        # defines both strongly, so the linker gives a throwing program the
+        # unwinder and leaves a program that never throws on the two-instruction
+        # trap stub (ADR 0065 §Runtime).
+        #
+        # DO NOT ADD FAR_CALLS=ON TO A ROW THAT PASSES eh.s THROUGH EXTRA.
+        # far-call relaxation uses R8 as scratch, and eh.s's walk keeps the
+        # frame pointer in R8 across `call __krc_eh_lookup`; a wide-assembled
+        # eh.s therefore resumes through the weak trap stub instead of the
+        # handler (measured: exit 1 where 42 was expected). libc_full is larger
+        # than rel16 reaches, so these rows do need wide calls: they pass eh.s
+        # through EXTRA_NO_FAR, which BuildAndRunKr232.cmake assembles without
+        # --far-calls. Any row that must turn FAR_CALLS on does the same.
+        set(KR232_EH_RUNTIME ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/eh.s)
+        set(KR232_EH_FILEIO ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s)
+        set(KR232_EH_LIBC ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c)
+        set(KR232_EH_INCLUDE ${KRC_STAGE_SYSROOT}/kr232/include)
+
+        # The plan's exceptions pair: the link row writes the image and the run
+        # row executes exactly that image, so a link-only result cannot be
+        # mistaken for a semantic pass. 42 is the shared fixture's outcome on
+        # KR32 (krc_run_exceptions).
+        add_test(NAME krc_link_exceptions_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exceptions.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_exceptions_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_exceptions_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_exceptions_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_exceptions_kr232 PROPERTIES
+            DEPENDS krc_link_exceptions_kr232)
+
+        # The cleanup pair: a destructor runs while the exception propagates and
+        # the handler observes the value (42 is the shared fixture's outcome on
+        # KR32, krc_run_exception_cleanup).
+        add_test(NAME krc_link_exception_cleanup_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_exception_cleanup_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_exception_cleanup_kr232 PROPERTIES
+            DEPENDS krc_link_exception_cleanup_kr232)
+
+        # An exception that no frame catches terminates with status 134, the
+        # value KR32 uses (ADR 0065 Q4-A).
+        add_test(NAME krc_run_uncaught_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_uncaught.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_uncaught_kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The positive half of the weak-stub split: both fileio_full.s and eh.s
+        # are linked, the throw crosses a cleanup pad (so _Unwind_Resume runs),
+        # and the handler must observe 7 + 9 * 10 = 97. The weak trap stub exits
+        # 1, so this row fails if the linker does not prefer eh.s's strong
+        # definition.
+        add_test(NAME krc_run_weak_override_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_weak_override.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_weak_override_kr232
+                    -DEXPECT_EXIT=97
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The pad-entry SP restore (ADR 0065 §Backend): a cleanup pad whose
+        # destructor calls a function, and a handler that calls one. 26 is
+        # unreachable if the pad prologue does not restore SP before the call,
+        # because the call would build its frame over the frames being unwound.
+        add_test(NAME krc_run_stack_restore_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_stack_restore.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_stack_restore_kr232
+                    -DEXPECT_EXIT=26
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # An exception caught in a different translation unit: the throwing
+        # function is a second source object, so the catch has to match a
+        # typeinfo defined there and the merged table has to cover both units.
+        add_test(NAME krc_run_cross_tu_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cross_tu_main.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    "-DEXTRA=${KR232_EH_FILEIO};${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cross_tu_throw.cpp"
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_cross_tu_kr232
+                    -DEXPECT_EXIT=37
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # Catch selection by value, by reference and by const reference, the
+        # three forms ADR 0065 §Capability names (ADR 0026 §Landing pads says
+        # `catch (T e)` copies the object). Returns 42 when all three matched
+        # and observed the thrown value.
+        add_test(NAME krc_run_catch_forms_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_forms.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_catch_forms_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The negative half of the weak-stub split: a throwing program linked
+        # without eh.s must fail at link time with undefined symbol
+        # '__cxa_throw', not stop silently at run time.
+        add_test(NAME krc_link_without_eh_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_uncaught.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DIO=${KR232_EH_FILEIO}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_without_eh_kr232
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr232MissingEhLink.cmake)
+
+        # -fno-exceptions: the KR232 no-section claim. The program is compiled
+        # with the flag and its assembly must contain no .cpp_except; the same
+        # source without the flag must contain one, so the check is not vacuous.
+        # It then links against libc_full and fileio_full only -- no eh.s -- and
+        # runs, proving the flag takes the program off the unwinder entirely.
+        add_test(NAME krc_run_no_exceptions_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_exceptions_clean.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DIO=${KR232_EH_FILEIO}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_no_exceptions_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr232NoExceptions.cmake)
+
         # Two builds of one program must be byte-identical: a frame hash or an
         # image hash is only meaningful if the image is reproducible.
         add_test(NAME krc_kr232_determinism
@@ -2180,6 +2398,28 @@ if(TARGET krc)
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # -fno-exceptions: a throw is a front-end diagnostic that names the flag, and
+    # a program that never throws still compiles. The first row's regex is the
+    # assertion: WILL_FAIL would invert it as well. The second row compiles a
+    # destructor-bearing program (which without the flag creates cleanup landing
+    # pads) and shows the assembly still reaches code generation; KR32 emits a
+    # frame-size `.cpp_except` descriptor for every function by design (ADR
+    # 0026), so this row does not assert the section's absence on KR32.
+    add_test(NAME krc_cxx_no_exceptions_throw
+        COMMAND $<TARGET_FILE:krc> -fno-exceptions -c
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_exceptions_throw.cpp"
+                -o "${KRC_TEST_OUTPUT_DIR}/no_exceptions_throw.kro")
+    set_tests_properties(krc_cxx_no_exceptions_throw PROPERTIES
+        PASS_REGULAR_EXPRESSION "exception handling is disabled by -fno-exceptions")
+
+    add_test(NAME krc_cxx_no_exceptions_clean
+        COMMAND ${CMAKE_COMMAND} "-DKRC=$<TARGET_FILE:krc>"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_exceptions_clean.cpp"
+                "-DFLAGS=-fno-exceptions"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/emit_asm.cmake")
+    set_tests_properties(krc_cxx_no_exceptions_clean PROPERTIES
+        PASS_REGULAR_EXPRESSION "Guard_dtor")
+
     add_test(NAME krc_link_aggregate_arguments
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2222,6 +2462,10 @@ if(TARGET krc)
 
     add_test(NAME krc_unknown_option COMMAND $<TARGET_FILE:krc> --no-such-option)
     set_tests_properties(krc_unknown_option PROPERTIES WILL_FAIL TRUE)
+
+    add_test(NAME krc_help_lists_no_exceptions COMMAND $<TARGET_FILE:krc> --help)
+    set_tests_properties(krc_help_lists_no_exceptions PROPERTIES
+        PASS_REGULAR_EXPRESSION "-fno-exceptions")
 
     add_test(NAME krc_c_syntax_hello
         COMMAND $<TARGET_FILE:krc> -fsyntax-only

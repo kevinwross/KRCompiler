@@ -6,6 +6,13 @@
 # rather than splitting it across tests whose order CTest does not guarantee.
 #
 # Required: KRC, KRLD, VM, CRT0, SOURCE, WORK, EXPECT_EXIT
+#
+# Optional: INCLUDE (include directory, e.g. the staged sysroot's kr232/include),
+# LIBC (a C library source compiled in), EXTRA (further sources compiled in),
+# EXTRA_NO_FAR (further sources compiled in WITHOUT --far-calls -- see the
+# comment at that loop), PACKAGES (a directory of .kro package objects),
+# FAR_CALLS (emit wide calls), LINK_ONLY (stop after the link), EXPECT_STATUS,
+# EXPECT_TRANSCRIPT, EXPECT_FRAME, INPUT, MAX_STEPS, BLANK_IMAGE.
 
 set(include_args)
 if(DEFINED INCLUDE AND NOT INCLUDE STREQUAL "")
@@ -79,11 +86,40 @@ if(DEFINED EXTRA AND NOT EXTRA STREQUAL "")
     endforeach()
 endif()
 
+if(DEFINED EXTRA_NO_FAR AND NOT EXTRA_NO_FAR STREQUAL "")
+    # Further sources that must be assembled WITHOUT --far-calls even when the
+    # rest of the link uses it. `targets/kr232/runtime/eh.s` is the case: its
+    # frame walk keeps the frame pointer and pc in R8/R9 across
+    # `call __krc_eh_lookup`, and far-call relaxation uses R8 as scratch, so a
+    # wide-assembled eh.s resumes through the weak trap stub instead of the
+    # handler. A row that needs wide calls for the program and libc_full passes
+    # eh.s here rather than through EXTRA.
+    foreach(extra IN LISTS EXTRA_NO_FAR)
+        get_filename_component(extra_name "${extra}" NAME_WE)
+        execute_process(COMMAND "${KRC}" -c --target kr232 ${include_args}
+                                "${extra}" -o "${WORK}/${extra_name}.o"
+                        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+        if(NOT result EQUAL 0)
+            message(FATAL_ERROR "compiling ${extra} (no far calls) failed: "
+                                "${output}${error}")
+        endif()
+        list(APPEND link_inputs "${WORK}/${extra_name}.o")
+    endforeach()
+endif()
+
 execute_process(COMMAND "${KRLD}" --entry=_start ${link_inputs}
                         -o "${WORK}/kr232_program.kr232"
                 RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "linking failed: ${output}${error}")
+endif()
+
+# Optional: LINK_ONLY stops after a successful link. The exception rows pair a
+# link test with an executed one that runs the image this call wrote, the same
+# split the KR32 krc_link_*/krc_run_* rows use.
+if(DEFINED LINK_ONLY AND LINK_ONLY)
+    message(STATUS "linked ${WORK}/kr232_program.kr232")
+    return()
 endif()
 
 # The terminal transcript is the console's observable output: `--transcript`

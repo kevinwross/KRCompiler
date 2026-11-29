@@ -2,7 +2,10 @@
 # sees it, now that the driver writes a file named for the target (G8) instead of
 # streaming to stdout.
 #
-#   cmake -DKRC=<krc> -DSOURCE=<source> [-DTARGET=kr32] -P emit_asm.cmake
+#   cmake -DKRC=<krc> -DSOURCE=<source> [-DTARGET=kr32] [-DFLAGS=<compiler flags>] -P emit_asm.cmake
+#
+# FLAGS is a semicolon-separated list of extra compiler options, so a row can
+# check assembly generated under a flag the default invocation does not pass.
 #
 # The generated file is <stem>.<target>.s in the working directory, which is
 # where the driver puts it. Nothing is weakened: the same assembly is printed and
@@ -19,7 +22,7 @@ if(NOT DEFINED TARGET)
 endif()
 
 execute_process(
-    COMMAND "${KRC}" -S "--target=${TARGET}" "${SOURCE}"
+    COMMAND "${KRC}" -S "--target=${TARGET}" ${FLAGS} "${SOURCE}"
     RESULT_VARIABLE status
     OUTPUT_VARIABLE discarded
     ERROR_VARIABLE errors)
