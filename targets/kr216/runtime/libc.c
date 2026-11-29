@@ -11,6 +11,7 @@
 #include <krc/display.h>
 
 int __krc_write(int fd, const char *buffer, int count);
+void __krc_exit(int status);
 void *malloc(unsigned int size);
 void free(void *pointer);
 void _Unwind_Resume(void *exception);
@@ -97,6 +98,17 @@ void __cxa_end_catch(void) {
 
 void __cxa_rethrow(void) {
     _Unwind_Resume(__krc_catch_object);
+}
+
+/*
+ * Terminates a program whose by-value catch parameter cannot be initialised
+ * because a copy constructor threw (ADR 0065). The standard calls
+ * std::terminate, and the program exits with the uncaught-exception status --
+ * the same value the unwinder uses when no frame handles an exception. The IR
+ * enters this after ending the catch the handler had begun.
+ */
+void __krc_eh_terminate(void) {
+    __krc_exit(134);
 }
 
 static char *heap_cursor;

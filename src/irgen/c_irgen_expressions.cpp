@@ -3913,39 +3913,11 @@ ir::Value* CIRGen::emit_catch_value_copy(const frontend::RecordInfo& record,
     // `catch (T e)` copy-initialises the handler's parameter from the exception
     // object (ADR 0026 §Landing pads), so the parameter is a separate object with
     // the handler's scope for a lifetime. A class that declares a copy
-    // constructor gets it called; every other class gets the implicit copy,
-    // which for this compiler's records is a field-wise copy.
+    // constructor gets it called; every other class gets the implicit copy, which
+    // copies each member -- recursing into a member's own copy constructor --
+    // so a nested subobject is copied the way C++ copies it.
     auto* storage = builder_.create_alloca(type, 0, "catch.variable");
-    ir::Function* copy_constructor = nullptr;
-    const auto constructors = class_constructors_.find(record.tag);
-    if (constructors != class_constructors_.end()) {
-        for (auto* candidate : constructors->second) {
-            if (!candidate || !candidate->type ||
-                candidate->type->kind != ir::TypeKind::Function ||
-                candidate->type->parameters.size() != 2) {
-                continue;
-            }
-            const auto declared = function_ast_types_.find(candidate);
-            if (declared == function_ast_types_.end() || !declared->second ||
-                declared->second->parameters.empty() ||
-                !declared->second->parameters.front()) {
-                continue;
-            }
-            const auto& parameter = *declared->second->parameters.front();
-            // The copy constructor takes an lvalue reference to this very class.
-            // A one-argument constructor whose parameter is anything else is a
-            // converting constructor, and calling it here would construct the
-            // handler's object from the wrong kind of argument.
-            if (!parameter.is_reference || parameter.is_rvalue_reference ||
-                !parameter.element ||
-                parameter.element->kind != frontend::TypeKind::Record ||
-                parameter.element->record.get() != &record) {
-                continue;
-            }
-            copy_constructor = candidate;
-            break;
-        }
-    }
+    ir::Function* copy_constructor = select_copy_constructor(record);
     if (copy_constructor) {
         // A declared constructor does not install the vptr; the code that
         // materialises the object does, as it does for a declared local. It is
@@ -3968,7 +3940,7 @@ ir::Value* CIRGen::emit_catch_value_copy(const frontend::RecordInfo& record,
     auto* source = builder_.create(
         ir::Opcode::BitCast, module_->types().pointer_type(type), {exception},
         "catch.copy.source");
-    emit_copy(storage, source, type);
+    emit_copy_construct(storage, source, type);
     // A field-wise copy carries the thrown object's vptr across with its other
     // fields. The handler's copy has the handler's static type, so its table --
     // Base's, where a Derived was thrown -- is installed after the copy.
@@ -4117,10 +4089,14 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
                               : std::string{};
         if (by_value) {
             // The copy still runs under the pad in force outside the handler, as
-            // it did before the handler took ownership of the catch: a copy
-            // constructor that throws propagates the existing documented way
-            // (noexcept is not modelled), and this handler's catch has not begun
-            // its own exit path yet.
+            // it did before the handler took ownership of the catch, but with a
+            // pad of its own: a copy constructor that throws while the parameter
+            // is being initialised must terminate, not propagate the new
+            // exception past this handler's catch. That pad ends the catch the
+            // handler had already begun and then exits with the uncaught status.
+            auto* copy_pad = current_function_->add_block("catch.copy.pad");
+            catch_copy_pads_.push_back({copy_pad, previous_pad, saved_exception});
+            current_landing_pad_ = copy_pad;
             auto* storage =
                 emit_catch_value_copy(*handler_record, type, exception);
             current_landing_pad_ = catch_exit;

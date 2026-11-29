@@ -62,6 +62,11 @@ private:
     [[nodiscard]] ir::Function* select_constructor(const std::string& tag,
                                                    std::size_t argument_count,
                                                    int reference_mode = 0) const;
+    // The record's user-declared copy constructor: one parameter that is an
+    // lvalue reference to this very record. A one-argument constructor from any
+    // other type is a converting constructor and is not selected here.
+    [[nodiscard]] ir::Function* select_copy_constructor(
+        const frontend::RecordInfo& record) const;
     [[nodiscard]] ir::Function* select_assignment(const std::string& tag,
                                                   int reference_mode) const;
     void clone_inherited_methods();
@@ -172,6 +177,19 @@ private:
         std::size_t covered = 0;
     };
     std::vector<CatchExitPad> catch_exit_pads_;
+    // A by-value handler initialises its parameter by copying the thrown object
+    // under a pad of its own: a copy constructor that throws there terminates
+    // instead of propagating the new exception past the handler's catch (the
+    // standard calls std::terminate, and every target exits with the
+    // uncaught-exception status). The pad ends the old catch first, so the
+    // exception object the handler had caught is still destroyed once.
+    struct CatchCopyPad {
+        ir::BasicBlock* block = nullptr;
+        ir::BasicBlock* enclosing = nullptr;
+        // The exception object the handler caught, saved at handler entry.
+        ir::Value* saved_exception = nullptr;
+    };
+    std::vector<CatchCopyPad> catch_copy_pads_;
     // One entry per catch handler whose body is being emitted, innermost last:
     // where its parameter and locals start in local_cleanups_ and the pad its
     // unwinding continues into. A `return` inside a handler destroys those
@@ -187,6 +205,10 @@ private:
     // Emits each catch exit pad: end the old catch for a new exception, or
     // continue the same exception for a rethrow of it.
     void emit_catch_exit_pads(
+        const std::unordered_set<const ir::BasicBlock*>& targeted);
+    // Emits each by-value handler's copy pad: end the catch the handler had
+    // begun and terminate with the uncaught-exception status.
+    void emit_catch_copy_pads(
         const std::unordered_set<const ir::BasicBlock*>& targeted);
     // A return out of catch handlers destroys the handler's automatic objects
     // (reverse construction order) and then ends each catch, innermost first.
@@ -213,6 +235,14 @@ private:
     void emit_cleanups();
     void emit_cleanups_to(std::size_t mark);
     void emit_copy(ir::Value* destination, ir::Value* source, ir::TypePtr type);
+    // Copy-initialises the object at `destination` from the object at `source`
+    // as C++ defines it: a subobject whose record declares a copy constructor
+    // gets it called, and every other subobject is copied field by field. The
+    // scalar leaf is a load and a store, so a trivial record stays byte-exact.
+    // Used for `T b = a;` without a copy constructor and for a by-value catch
+    // parameter, so the two agree.
+    void emit_copy_construct(ir::Value* destination, ir::Value* source,
+                             ir::TypePtr type);
     [[nodiscard]] Expression emit_integer_literal(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_string_literal(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_binary(const frontend::AstNode& expression);

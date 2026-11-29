@@ -56,6 +56,32 @@ static void throw_tracked(int code) {
     throw value;
 }
 
+// A by-value handler's implicit copy recurses into a member's own copy
+// constructor (ADR 0065 errata item 1), so the nested Part records its copy and
+// the handler observes both fields. `Wrapped` declares no copy constructor.
+static int part_copies = 0;
+
+struct Part {
+    int value;
+    Part() { value = 0; }
+    Part(const Part& other) {
+        ++part_copies;
+        value = other.value;
+    }
+};
+
+struct Wrapped {
+    Part part;
+    int code;
+};
+
+static void throw_wrapped(int code, int part_value) {
+    Wrapped wrapped;
+    wrapped.part.value = part_value;
+    wrapped.code = code;
+    throw wrapped;
+}
+
 static int nested(int code) {
     try {
         try {
@@ -176,6 +202,27 @@ int main() {
     if (tracked_first_address == nullptr || tracked_last_address == nullptr ||
         tracked_first_address == tracked_last_address) {
         return 11;
+    }
+
+    // The by-value handler's implicit copy runs the nested member's declared
+    // copy constructor exactly once and carries both members across.
+    part_copies = 0;
+    int wrapped_code = 0;
+    int wrapped_part = 0;
+    try {
+        throw_wrapped(12, 4);
+    } catch (Wrapped value) {
+        wrapped_code = value.code;
+        wrapped_part = value.part.value;
+    }
+    if (wrapped_code != 12) {
+        return 12;
+    }
+    if (wrapped_part != 4) {
+        return 13;
+    }
+    if (part_copies != 1) {
+        return 14;
     }
 
     return 42;

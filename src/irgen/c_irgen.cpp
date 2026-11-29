@@ -85,6 +85,7 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
     scope_pads_.clear();
     cleanup_pads_.clear();
     catch_exit_pads_.clear();
+    catch_copy_pads_.clear();
     catch_handlers_.clear();
     current_landing_pad_ = nullptr;
 
@@ -966,6 +967,132 @@ void CIRGen::emit_copy(ir::Value* destination, ir::Value* source, ir::TypePtr ty
     builder_.create_store(value, destination);
 }
 
+void CIRGen::emit_copy_construct(ir::Value* destination, ir::Value* source,
+                                 ir::TypePtr type) {
+    if (!destination || !source || !type) {
+        return;
+    }
+    if (type->kind == ir::TypeKind::Struct) {
+        const auto found = ir_records_.find(type);
+        const frontend::RecordInfo* record =
+            found == ir_records_.end() ? nullptr : found->second;
+        // A subobject whose class declares a copy constructor gets it called.
+        // The table is installed first: on this compiler the code that
+        // materialises an object owns its static table, and a declared
+        // constructor does not write the vptr.
+        if (record) {
+            if (auto* copy_constructor = select_copy_constructor(*record)) {
+                emit_vtable_init(destination, type);
+                auto* self = destination;
+                if (self->type != copy_constructor->type->parameters[0]) {
+                    self = builder_.create(
+                        ir::Opcode::BitCast,
+                        copy_constructor->type->parameters[0], {destination},
+                        "copy.this");
+                }
+                auto* from = source;
+                if (from->type != copy_constructor->type->parameters[1]) {
+                    from = builder_.create(
+                        ir::Opcode::BitCast,
+                        copy_constructor->type->parameters[1], {source},
+                        "copy.source");
+                }
+                create_call_instruction(copy_constructor, {self, from}, nullptr,
+                                        "copy.constructor");
+                return;
+            }
+        }
+        // A base class is a subobject too. Its fields are flattened into the
+        // record, so it is copied through the base type -- which runs a copy
+        // constructor the base declares -- and its fields are skipped below.
+        // `field_offset` is where the record's own members begin, so the base
+        // begins at the first field before them.
+        std::size_t field_offset = 0;
+        ir::Value* base_destination = destination;
+        ir::Value* base_source = source;
+        if (record && record->base &&
+            record->base->kind == frontend::TypeKind::Record &&
+            record->base->record) {
+            field_offset = type->fields.size() - record->members.size();
+            const std::size_t base_fields =
+                type->base_type ? type->base_type->fields.size() : 0;
+            const std::size_t base_start =
+                field_offset >= base_fields ? field_offset - base_fields : 0;
+            if (base_start != 0 && base_start < type->fields.size()) {
+                auto* zero = module_->constant_int(int_type(), 0);
+                auto* member_index = module_->constant_int(
+                    int_type(), static_cast<std::int64_t>(base_start));
+                base_destination = builder_.create_gep(
+                    type, destination, {zero, member_index}, false,
+                    "copy.base.dst");
+                base_destination->type =
+                    module_->types().pointer_type(type->fields[base_start]);
+                base_source = builder_.create_gep(
+                    type, source, {zero, member_index}, false, "copy.base.src");
+                base_source->type =
+                    module_->types().pointer_type(type->fields[base_start]);
+            }
+            if (auto* base_copy =
+                    select_copy_constructor(*record->base->record)) {
+                auto* base_self = base_destination;
+                if (base_self->type != base_copy->type->parameters[0]) {
+                    base_self = builder_.create(
+                        ir::Opcode::BitCast, base_copy->type->parameters[0],
+                        {base_destination}, "copy.base.this");
+                }
+                auto* base_source_value = base_source;
+                if (base_source_value->type != base_copy->type->parameters[1]) {
+                    base_source_value = builder_.create(
+                        ir::Opcode::BitCast, base_copy->type->parameters[1],
+                        {base_source}, "copy.base.source");
+                }
+                create_call_instruction(base_copy,
+                                        {base_self, base_source_value},
+                                        nullptr, "copy.base.constructor");
+            } else if (type->base_type) {
+                emit_copy_construct(base_destination, base_source,
+                                    type->base_type);
+            }
+        }
+        for (std::size_t index = field_offset; index < type->fields.size();
+             ++index) {
+            auto* zero = module_->constant_int(int_type(), 0);
+            auto* member_index = module_->constant_int(
+                int_type(), static_cast<std::int64_t>(index));
+            auto* destination_member = builder_.create_gep(
+                type, destination, {zero, member_index}, false, "copy.dst");
+            destination_member->type =
+                module_->types().pointer_type(type->fields[index]);
+            auto* source_member = builder_.create_gep(
+                type, source, {zero, member_index}, false, "copy.src");
+            source_member->type =
+                module_->types().pointer_type(type->fields[index]);
+            emit_copy_construct(destination_member, source_member,
+                                type->fields[index]);
+        }
+        return;
+    }
+    if (type->kind == ir::TypeKind::Array) {
+        for (std::uint64_t index = 0; index < type->count; ++index) {
+            auto* zero = module_->constant_int(int_type(), 0);
+            auto* element_index = module_->constant_int(
+                int_type(), static_cast<std::int64_t>(index));
+            auto* destination_member = builder_.create_gep(
+                type, destination, {zero, element_index}, false, "copy.dst");
+            destination_member->type =
+                module_->types().pointer_type(type->element);
+            auto* source_member = builder_.create_gep(
+                type, source, {zero, element_index}, false, "copy.src");
+            source_member->type = module_->types().pointer_type(type->element);
+            emit_copy_construct(destination_member, source_member,
+                                type->element);
+        }
+        return;
+    }
+    auto* value = builder_.create_load(type, source, false, 0, "copy.load");
+    builder_.create_store(value, destination);
+}
+
 void CIRGen::emit_cleanups_to(std::size_t mark) {
     std::vector<LocalCleanup> cleanups;
     while (local_cleanups_.size() > mark) {
@@ -1193,6 +1320,7 @@ void CIRGen::emit_cleanup_pads() {
     if (!current_function_) {
         cleanup_pads_.clear();
         catch_exit_pads_.clear();
+        catch_copy_pads_.clear();
         return;
     }
     // A pad that no terminator unwinds into is dead: it has no predecessors, so
@@ -1235,6 +1363,12 @@ void CIRGen::emit_cleanup_pads() {
                 changed = true;
             }
         }
+        for (const auto& pad : catch_copy_pads_) {
+            if (pad.block && pad.enclosing && targeted.count(pad.block) != 0 &&
+                targeted.insert(pad.enclosing).second) {
+                changed = true;
+            }
+        }
     }
     for (auto& pad : cleanup_pads_) {
         if (!pad.block) {
@@ -1266,6 +1400,8 @@ void CIRGen::emit_cleanup_pads() {
     cleanup_pads_.clear();
     emit_catch_exit_pads(targeted);
     catch_exit_pads_.clear();
+    emit_catch_copy_pads(targeted);
+    catch_copy_pads_.clear();
 }
 
 void CIRGen::emit_catch_exit_pads(
@@ -1327,6 +1463,58 @@ void CIRGen::emit_catch_exit_pads(
                                                   byte_pointer,
                                                   "catch.exit.new"));
         emit_resume(exception);
+        builder_.set_insert_point(previous_block);
+    }
+}
+
+void CIRGen::emit_catch_copy_pads(
+    const std::unordered_set<const ir::BasicBlock*>& targeted) {
+    // A handler whose parameter copy cannot raise (no copy constructor runs at
+    // all) still owns a pad block; it needs a terminator.
+    const auto void_type = module_->types().void_type();
+    const auto byte_type = module_->types().int_type(8);
+    const auto byte_pointer = module_->types().pointer_type(byte_type);
+    for (const auto& pad : catch_copy_pads_) {
+        if (!pad.block) {
+            continue;
+        }
+        auto* previous_block = builder_.insert_block();
+        builder_.set_insert_point(pad.block);
+        if (targeted.count(pad.block) == 0) {
+            builder_.create_unreachable();
+            builder_.set_insert_point(previous_block);
+            continue;
+        }
+        auto* landing = builder_.create_landingpad("catch.copy.exception");
+        auto* object_slot = builder_.create_gep(
+            byte_type, landing, {module_->constant_int(int_type(), 0)}, false,
+            "catch.copy.object.slot");
+        object_slot->type = module_->types().pointer_type(byte_pointer);
+        auto* exception = builder_.create_load(byte_pointer, object_slot, false, 0,
+                                               "catch.copy.exception");
+        auto* saved = builder_.create_load(byte_pointer, pad.saved_exception,
+                                           true, 0, "catch.copy.saved");
+        // The handler's parameter copy raised, so the handler's catch was begun
+        // but never runs. End it before terminating: `__cxa_begin_catch(saved)`
+        // restores the caught exception as the current one, `__cxa_end_catch`
+        // destroys it, and the begin of the new exception leaves the runtime
+        // state naming the object that failed the copy. The new exception must
+        // not reach an outer handler, which is what terminating here prevents.
+        current_landing_pad_ = pad.enclosing;
+        auto* begin_catch = ensure_runtime_function("__cxa_begin_catch",
+                                                    byte_pointer, {byte_pointer});
+        auto* end_catch = ensure_runtime_function("__cxa_end_catch", void_type, {});
+        auto* terminate = ensure_runtime_function("__krc_eh_terminate", void_type,
+                                                  {});
+        static_cast<void>(create_call_instruction(begin_catch, {saved}, byte_pointer,
+                                                  "catch.copy.old"));
+        create_call_instruction(end_catch, {}, void_type,
+                                "catch.copy.end_catch");
+        static_cast<void>(create_call_instruction(begin_catch, {exception},
+                                                  byte_pointer,
+                                                  "catch.copy.new"));
+        create_call_instruction(terminate, {}, void_type, "catch.copy.terminate");
+        builder_.create_unreachable();
         builder_.set_insert_point(previous_block);
     }
 }
@@ -1998,7 +2186,7 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                          type->kind == ir::TypeKind::Array)) {
                         auto source = emit_lvalue(*argument_nodes.front());
                         if (source.value) {
-                            emit_copy(address, source.value, type);
+                            emit_copy_construct(address, source.value, type);
                             // The object now exists, so its destructor has to run at
                             // scope exit exactly as it would had a constructor made it.
                             // Skipping that registration leaked every copy of a class
@@ -2137,7 +2325,9 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             // constructor path below, which selected an arity-one **converting**
             // constructor and passed the record where its parameter type belonged --
             // the `call argument type mismatch` the IR verifier reported for
-            // `Counter copy(original)` on a class that declares a destructor.
+            // `Counter copy(original)` on a class that declares a destructor. The
+            // copy is the C++ implicit copy: a nested subobject that declares its own
+            // copy constructor still gets it called.
             if (!copied && type && type->kind == ir::TypeKind::Struct &&
                 init->children.size() > 1 && init->children[1] &&
                 init->children[1]->kind == frontend::AstKind::Identifier) {
@@ -2145,7 +2335,7 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 if (source.value && source.value->type &&
                     source.value->type->kind == ir::TypeKind::Pointer &&
                     source.value->type->element == type) {
-                    copy_record_fields(source.value, address, type);
+                    emit_copy_construct(address, source.value, type);
                     copied = true;
                 }
             }
@@ -3604,8 +3794,10 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
         // generate_function, not here, so its catch state must not leak into the
         // function that is still being lowered around this expression.
         const auto previous_catch_exit_pads = std::move(catch_exit_pads_);
+        const auto previous_catch_copy_pads = std::move(catch_copy_pads_);
         const auto previous_catch_handlers = std::move(catch_handlers_);
         catch_exit_pads_.clear();
+        catch_copy_pads_.clear();
         catch_handlers_.clear();
         auto* closure_address = builder_.create_alloca(
             module_->types().pointer_type(closure_type), 0, "__closure.addr");
@@ -3686,6 +3878,7 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
         }
         scopes_ = std::move(previous_scopes);
         catch_exit_pads_ = std::move(previous_catch_exit_pads);
+        catch_copy_pads_ = std::move(previous_catch_copy_pads);
         catch_handlers_ = std::move(previous_catch_handlers);
         current_function_ = previous_function;
         current_class_ = previous_class;
@@ -3793,8 +3986,10 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
     push_scope();
     local_cleanups_.clear();
     const auto previous_catch_exit_pads = std::move(catch_exit_pads_);
+    const auto previous_catch_copy_pads = std::move(catch_copy_pads_);
     const auto previous_catch_handlers = std::move(catch_handlers_);
     catch_exit_pads_.clear();
+    catch_copy_pads_.clear();
     catch_handlers_.clear();
     for (std::size_t index = 0; index < function->parameters.size(); ++index) {
         const auto& parameter = function->parameters[index];
@@ -3809,6 +4004,7 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
     }
     scopes_ = std::move(previous_scopes);
     catch_exit_pads_ = std::move(previous_catch_exit_pads);
+    catch_copy_pads_ = std::move(previous_catch_copy_pads);
     catch_handlers_ = std::move(previous_catch_handlers);
     current_function_ = previous_function;
     current_class_ = previous_class;

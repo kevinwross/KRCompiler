@@ -645,17 +645,21 @@ int main() {
     REQUIRE(generated.module);
     CHECK(generated.verifier_error.empty());
 
-    // Callees reached from a `catch.handler` block, by symbol name. The copy
-    // constructor call is the handler's copy-initialisation, and the destructor
-    // call is the same copy's end-of-handler destruction.
+    // Callees reached from `main`, by symbol name. The copy constructor call is
+    // the handler's copy-initialisation, and the destructor call is the same
+    // copy's end-of-handler destruction. The copy runs as an invoke into the
+    // handler's copy pad, so its call and the code after it live in the
+    // invoke's continuation block rather than in `catch.handler` itself; the
+    // thrown local's own destructor is in `raise`, which is why this counts
+    // only main.
     const auto handler_calls = [&](std::string_view callee) {
         std::size_t count = 0;
         for (const auto& function : generated.module->functions()) {
-            if (!function) {
+            if (!function || function->name != "main") {
                 continue;
             }
             for (const auto& block : function->blocks) {
-                if (!block || block->name.rfind("catch.handler", 0) != 0) {
+                if (!block) {
                     continue;
                 }
                 for (const auto& instruction : block->instructions) {
@@ -677,7 +681,11 @@ int main() {
         return count;
     };
     CHECK(handler_calls("Tracked_ctor_1_lvalue") == 1);
-    CHECK(handler_calls("__krc_member_dtor_Tracked") == 1);
+    // The one copy is destroyed on the path the handler takes and again in the
+    // cleanup pad that protects a throw out of the handler body; both are call
+    // sites for the same object, so the test asks that destruction is emitted,
+    // not how many blocks emit it. `exceptions.cpp` asserts the runtime count.
+    CHECK(handler_calls("__krc_member_dtor_Tracked") >= 1);
 }
 
 TEST_CASE("An unnamed by-value catch copy-initialises its temporary") {
@@ -706,15 +714,18 @@ int main() {
     CHECK(generated.verifier_error.empty());
 
     // `catch (T)` is a by-value handler with no name to bind; the parameter
-    // object still exists, so its copy constructor and destructor run.
+    // object still exists, so its copy constructor and destructor run. The copy
+    // is an invoke into the handler's copy pad, so the destruction after it is
+    // in the invoke's continuation block; main is counted so the thrown local's
+    // destructor in `raise` is not.
     const auto handler_calls = [&](std::string_view callee) {
         std::size_t count = 0;
         for (const auto& function : generated.module->functions()) {
-            if (!function) {
+            if (!function || function->name != "main") {
                 continue;
             }
             for (const auto& block : function->blocks) {
-                if (!block || block->name.rfind("catch.handler", 0) != 0) {
+                if (!block) {
                     continue;
                 }
                 for (const auto& instruction : block->instructions) {
@@ -736,7 +747,11 @@ int main() {
         return count;
     };
     CHECK(handler_calls("Tracked_ctor_1_lvalue") == 1);
-    CHECK(handler_calls("__krc_member_dtor_Tracked") == 1);
+    // The one copy is destroyed on the path the handler takes and again in the
+    // cleanup pad that protects a throw out of the handler body; both are call
+    // sites for the same object, so the test asks that destruction is emitted,
+    // not how many blocks emit it. `exceptions.cpp` asserts the runtime count.
+    CHECK(handler_calls("__krc_member_dtor_Tracked") >= 1);
 }
 
 TEST_CASE("A by-value catch slices a polymorphic exception to the handler type") {
@@ -768,15 +783,18 @@ int main() {
     CHECK(generated.verifier_error.empty());
 
     // A field-wise copy of the thrown Derived would carry Derived's vptr across;
-    // the handler's copy installs the handler's static type's table.
+    // the handler's copy installs the handler's static type's table. The copy is
+    // an invoke into the handler's copy pad, so the install follows it in the
+    // invoke's continuation block; main is counted to exclude the thrown local's
+    // own construction in `raise`.
     const auto handler_references = [&](std::string_view global_name) {
         std::size_t count = 0;
         for (const auto& function : generated.module->functions()) {
-            if (!function) {
+            if (!function || function->name != "main") {
                 continue;
             }
             for (const auto& block : function->blocks) {
-                if (!block || block->name.rfind("catch.handler", 0) != 0) {
+                if (!block) {
                     continue;
                 }
                 for (const auto& instruction : block->instructions) {
@@ -798,6 +816,255 @@ int main() {
     };
     CHECK(handler_references("_ZTVBase") == 1);
     CHECK(handler_references("_ZTVDerived") == 0);
+}
+
+TEST_CASE("A by-value catch copy runs a nested member's copy constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() { value = 0; }
+    Inner(const Inner& other) { value = other.value; }
+};
+struct Outer {
+    Inner inner;
+    int code;
+};
+static void raise(int code) {
+    Outer outer;
+    outer.inner.value = code;
+    outer.code = code;
+    throw outer;
+}
+int main() {
+    try {
+        raise(5);
+    } catch (Outer caught) {
+        return caught.inner.value + caught.code;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Outer declares no copy constructor, so the handler's implicit copy must
+    // recurse: the nested `Inner` member's copy constructor is the one call.
+    const krc::ir::Instruction* member_copy = nullptr;
+    const auto calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                        member_copy = instruction.get();
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(calls("Inner_ctor_1_lvalue") == 1);
+    // The nested copy is an invoke into the handler's copy pad as well, so a
+    // throw from the member's copy constructor is what terminates the program.
+    REQUIRE(member_copy != nullptr);
+    CHECK(member_copy->opcode == krc::ir::Opcode::Invoke);
+    CHECK(member_copy->successors.size() == 2);
+    REQUIRE(member_copy->successors.size() == 2);
+    REQUIRE(member_copy->successors[1] != nullptr);
+    CHECK(member_copy->successors[1]->name.rfind("catch.copy.pad", 0) == 0);
+}
+
+TEST_CASE("A throwing handler-parameter copy constructor terminates the catch") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    Bomb() { value = 1; }
+    Bomb(const Bomb& other) {
+        Error error;
+        error.code = other.value;
+        throw error;
+    }
+};
+static void raise() {
+    Bomb bomb;
+    throw bomb;
+}
+int main() {
+    try {
+        try {
+            raise();
+        } catch (Bomb caught) {
+            return caught.value;
+        }
+    } catch (...) {
+        return 99;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The copy construction is an invoke, and its landing pad ends the catch the
+    // handler had begun (`__cxa_end_catch`) and then terminates through the
+    // runtime's uncaught path instead of resuming the new exception outward.
+    const krc::ir::Instruction* copy_invoke = nullptr;
+    const krc::ir::BasicBlock* copy_pad = nullptr;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() ||
+                    !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "Bomb_ctor_1_lvalue") {
+                    copy_invoke = instruction.get();
+                    for (const auto* successor : instruction->successors) {
+                        if (successor) {
+                            copy_pad = successor;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    REQUIRE(copy_invoke != nullptr);
+    REQUIRE(copy_pad != nullptr);
+    CHECK(copy_pad->name.rfind("catch.copy.pad", 0) == 0);
+    CHECK(copy_invoke->successors.size() == 2);
+
+    // Walk the pad's chain (an invoke's normal edge adds one block per call) and
+    // record what it reaches. The chain is linear and ends in `unreachable`.
+    std::vector<std::string> callees;
+    std::size_t resumes = 0;
+    const krc::ir::BasicBlock* block = copy_pad;
+    for (std::size_t step = 0; block && step < 16; ++step) {
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            if (instruction->opcode == krc::ir::Opcode::Resume) {
+                ++resumes;
+            }
+            if ((instruction->opcode == krc::ir::Opcode::Call ||
+                 instruction->opcode == krc::ir::Opcode::Invoke) &&
+                !instruction->operands.empty() && instruction->operands.front()) {
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target) {
+                    callees.push_back(target->name);
+                }
+            }
+        }
+        const auto* terminator = block->terminator();
+        if (!terminator || terminator->opcode == krc::ir::Opcode::Unreachable ||
+            terminator->successors.empty()) {
+            break;
+        }
+        block = terminator->successors.front();
+    }
+    CHECK(std::find(callees.begin(), callees.end(), "__cxa_end_catch") !=
+          callees.end());
+    CHECK(std::find(callees.begin(), callees.end(), "__krc_eh_terminate") !=
+          callees.end());
+    CHECK(std::find(callees.begin(), callees.end(), "_Unwind_Resume") ==
+          callees.end());
+    CHECK(resumes == 0);
+}
+
+TEST_CASE("An ordinary implicit copy runs a nested member's and a base's copy constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    int base_value;
+    Base() { base_value = 1; }
+    Base(const Base& other) { base_value = other.base_value; }
+};
+struct Inner {
+    int value;
+    Inner() { value = 0; }
+    Inner(const Inner& other) { value = other.value; }
+};
+struct Outer : Base {
+    Inner inner;
+    int code;
+};
+int main() {
+    Outer original;
+    original.base_value = 3;
+    original.inner.value = 7;
+    original.code = 8;
+    Outer copy = original;
+    return copy.base_value + copy.inner.value + copy.code;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // `Outer copy = original;` has no copy constructor of its own, so the
+    // implicit copy must recurse into `Inner` and copy the `Base` subobject
+    // through Base's copy constructor, exactly as the catch copy does.
+    const auto calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(calls("Inner_ctor_1_lvalue") == 1);
+    CHECK(calls("Base_ctor_1_lvalue") == 1);
 }
 
 TEST_CASE("A catch parameter that is not a class is diagnosed") {

@@ -2127,6 +2127,37 @@ ir::Function* CIRGen::select_constructor(const std::string& tag,
     return ranged;
 }
 
+ir::Function* CIRGen::select_copy_constructor(
+    const frontend::RecordInfo& record) const {
+    const auto constructors = class_constructors_.find(record.tag);
+    if (constructors == class_constructors_.end()) {
+        return nullptr;
+    }
+    for (auto* candidate : constructors->second) {
+        if (!candidate || !candidate->type ||
+            candidate->type->kind != ir::TypeKind::Function ||
+            candidate->type->parameters.size() != 2) {
+            continue;
+        }
+        const auto declared = function_ast_types_.find(candidate);
+        if (declared == function_ast_types_.end() || !declared->second ||
+            declared->second->parameters.empty() ||
+            !declared->second->parameters.front()) {
+            continue;
+        }
+        const auto& parameter = *declared->second->parameters.front();
+        // The copy constructor takes an lvalue reference to this very class.
+        if (!parameter.is_reference || parameter.is_rvalue_reference ||
+            !parameter.element ||
+            parameter.element->kind != frontend::TypeKind::Record ||
+            parameter.element->record.get() != &record) {
+            continue;
+        }
+        return candidate;
+    }
+    return nullptr;
+}
+
 ir::Function* CIRGen::select_assignment(const std::string& tag,
                                         int reference_mode) const {
     const auto found = class_assignments_.find(tag);

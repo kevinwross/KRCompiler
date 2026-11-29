@@ -805,6 +805,25 @@ if(TARGET krc)
                     -DEXPECT_EXIT=134
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+# A by-value handler parameter whose copy constructor throws while entering the
+# handler must terminate: the old code caught that new exception in the
+# enclosing catch-all and returned 8, so 134 discriminates.
+add_test(NAME krc_run_catch_copy_terminate_kr232
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DVM=${KRC_KR232_VM}
+            -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_copy_terminate.cpp
+            -DLIBC=${KR232_EH_LIBC}
+            -DEXTRA=${KR232_EH_FILEIO}
+            -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+            -DINCLUDE=${KR232_EH_INCLUDE}
+            -DFAR_CALLS=ON
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_catch_copy_terminate_kr232
+            -DEXPECT_EXIT=134
+            -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The positive half of the weak-stub split: both fileio_full.s and eh.s
         # are linked, the throw crosses a cleanup pad (so _Unwind_Resume runs),
         # and the handler must observe 7 + 9 * 10 = 97. The weak trap stub exits
@@ -2448,6 +2467,16 @@ if(TARGET krc)
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+add_test(NAME krc_link_catch_copy_terminate
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_copy_terminate.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/catch_copy_terminate_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # -fno-exceptions: a throw is a front-end diagnostic that names the flag, and
     # a program that never throws still compiles. The first row's regex is the
     # assertion: WILL_FAIL would invert it as well. The second row compiles a
@@ -2938,6 +2967,15 @@ if(TARGET krc)
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_exception_cleanup PROPERTIES
             DEPENDS krc_link_exception_cleanup)
+
+add_test(NAME krc_run_catch_copy_terminate
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=${KRC_KR32_VM}
+            -DIMAGE=${KRC_TEST_OUTPUT_DIR}/catch_copy_terminate_linked.kr32
+            -DEXPECT_EXIT=134
+            -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
+    DEPENDS krc_link_catch_copy_terminate)
 
         add_test(NAME krc_run_dynamic_cast_reference
             COMMAND ${CMAKE_COMMAND}

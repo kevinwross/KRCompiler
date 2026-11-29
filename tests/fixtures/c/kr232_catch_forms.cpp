@@ -18,6 +18,40 @@ struct Pair {
     int second;
 };
 
+// A trivial record wider than the machine word: the implicit copy must keep
+// every field, not only the first word.
+struct Triple {
+    int first;
+    int second;
+    int third;
+};
+
+// A nested member that declares its own copy constructor. A by-value handler of
+// Wrapper has no copy constructor of its own, so its implicit copy has to
+// recurse into Inner (ADR 0065 errata item 1).
+static int nested_copies = 0;
+
+struct Inner {
+    int value;
+    Inner() { value = 0; }
+    Inner(const Inner& other) {
+        nested_copies = nested_copies + 1;
+        value = other.value;
+    }
+};
+
+struct Wrapper {
+    Inner inner;
+    int code;
+};
+
+static void throw_wrapper(int code, int inner_value) {
+    Wrapper wrapper;
+    wrapper.inner.value = inner_value;
+    wrapper.code = code;
+    throw wrapper;
+}
+
 static void throw_code(int code) {
     Error error;
     error.code = code;
@@ -363,6 +397,42 @@ int main() {
     }
     if (pair_sum != 7) {
         return 25;
+    }
+
+    // A trivial record wider than one word keeps its tail too.
+    int triple_sum = 0;
+    try {
+        Triple triple;
+        triple.first = 1;
+        triple.second = 2;
+        triple.third = 3;
+        throw triple;
+    } catch (Triple copy) {
+        triple_sum = copy.first + copy.second + copy.third;
+    }
+    if (triple_sum != 6) {
+        return 43;
+    }
+
+    // The by-value handler's implicit copy runs the nested member's declared
+    // copy constructor exactly once and carries both members across.
+    nested_copies = 0;
+    int wrapper_code = 0;
+    int wrapper_value = 0;
+    try {
+        throw_wrapper(23, 4);
+    } catch (Wrapper copy) {
+        wrapper_code = copy.code;
+        wrapper_value = copy.inner.value;
+    }
+    if (wrapper_code != 23) {
+        return 44;
+    }
+    if (wrapper_value != 4) {
+        return 45;
+    }
+    if (nested_copies != 1) {
+        return 46;
     }
 
     return 42;
