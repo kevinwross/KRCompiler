@@ -105,16 +105,20 @@ putchar:
 sys_char:
   .byte 0
 
-; The exception runtime lives in kr32's eh.s; kr232 has no unwind tables, so the
-; pointer the library references exists and nothing walks it.
-.globl __krc_current_exception
+; The exception runtime lives in eh.s. The C library references these two names
+; unconditionally, so they must resolve even in a program that never throws: both
+; are weak here and strong in eh.s, and the linker prefers the strong definition.
+; A program that links only libc_full gets this zero word and the trap stub; a
+; program that links eh.s gets the unwinder (ADR 0065).
+.weak __krc_current_exception
 __krc_current_exception:
   .word 0
 
 .text
-; Unwinding has no tables to walk on kr232: a program that throws would stop
-; here rather than corrupt the stack.
-.globl _Unwind_Resume
+; The weak stub: a throw that reaches here stops with status 1 rather than
+; walking an absent table. A program that actually uses exceptions links eh.s,
+; whose strong definition overrides this one.
+.weak _Unwind_Resume
 _Unwind_Resume:
   ld r2, #1
   ld r7, #0
