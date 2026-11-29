@@ -692,6 +692,7 @@ krc image [options] objects... -o image
 | `-std=c11` | C11, the default |
 | `-std=c++11`, `-std=c++14`, `-std=c++17` | Compile as C++ |
 | `-fno-exceptions` | Reject `throw`, `try`, and `catch` with `exception handling is disabled by -fno-exceptions`, and suppress cleanup landing pads; exception handling is enabled when the flag is absent |
+| `-fno-rtti` | Reject `typeid` and `dynamic_cast` with `RTTI is disabled by -fno-rtti`; clear each vtable's reserved RTTI slot and omit class typeinfo that only those constructs would name. Virtual dispatch and exception matching are unchanged. The flag applies per translation unit: a program that splits it must not use `typeid` or `dynamic_cast` on a class whose vtable is emitted in a `-fno-rtti` unit |
 | `-E` | Preprocess only; tokens go to stdout |
 | `-fsyntax-only` | Preprocess, parse, and check; no code generation |
 | `--dump-ast` | Print the parsed AST |

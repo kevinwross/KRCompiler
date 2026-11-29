@@ -187,12 +187,14 @@ The layout is ADR 0025's, scaled to four-byte words:
 | `_ZTI<C>` | weak global: `[0, name address, flags, base typeinfo address]`, four words |
 | `_ZTS<C>` | NUL-terminated class name |
 
-The slot at `vptr - 4` is **reserved from the start**, even though 1.x ships no
-cast path. Emitting vtables without it would move every virtual slot the day RTTI
-arrives, invalidating existing images and their goldens (plan §2.8, §13).
+The slot at `vptr - 4` is **reserved from the start**. A vtable keeps that word
+in place whether or not the class's `_ZTI` is emitted, because moving every
+virtual slot later would invalidate existing images and their goldens (plan
+§2.8, §13).
 
-`_ZTI` is emitted because the front end has no `-fno-rtti`, and the slot holds the
-class's `_ZTI`, so `typeid` on a polymorphic operand is a load from `vptr - 4`.
+`typeid` on a polymorphic operand is a load from `vptr - 4`. A unit compiled with
+`-fno-rtti` clears that word to zero and omits `_ZTI`/`_ZTS` for a class that no
+`throw`/`catch` names; `throw`/`catch` matching still emits the typeinfo it names.
 The full runtime, `targets/kr232/runtime/libc_full.c`, provides
 `__krc_dynamic_cast` together with `malloc`, `free` and `atexit`, so a program
 that uses `dynamic_cast` links and runs against it. The minimal `libc.c` runtime

@@ -176,8 +176,9 @@ The layout is ADR 0025's, scaled to two-byte words:
 `typeid` is a load from `[vptr - 2]` for a polymorphic operand, and the `_ZTI`
 address otherwise. `dynamic_cast` calls `__krc_dynamic_cast(object, &_ZTI<T>)`,
 which walks the thrown typeinfo's base chain; single inheritance means no address
-adjustment. RTTI is always emitted for polymorphic classes because the compiler
-has no `-fno-rtti`.
+adjustment. A unit compiled with `-fno-rtti` clears the reserved `vptr - 2` word
+and omits `_ZTI`/`_ZTS` for a class that no `throw`/`catch` names; the layout and
+the virtual slots are unchanged.
 
 Static initialization walks `.init_array`; destructors register through
 `__cxa_atexit`. A function-local static uses a one-byte guard and
@@ -236,7 +237,7 @@ Default memory map (the linker may place sections elsewhere):
 ## Deferred
 
 - Multiple inheritance, virtual bases, and `dynamic_cast` between sibling types.
-- RTTI across library boundaries and `-fno-rtti`.
+- RTTI across library boundaries.
 - Threads, atomics and TLS.
 
 ## Diagnostics

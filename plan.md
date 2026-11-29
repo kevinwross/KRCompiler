@@ -204,25 +204,25 @@ The full decision log is in Appendix A. The architecture-defining decisions are:
 
 ### 4.1 Target matrix
 
-| Property | KR32 | KR16 | KR216 | KR64 (placeholder) |
-|---|---|---|---|---|
-| Status | v1 reference | v1 C-only | plan approved; backend after KR16 | later |
-| Word/pointer width | 32 | 16 | 16 | 64 |
-| Endianness | little | little | little | little |
-| Data model | ILP32 | IP16 embedded profile | IP16 with 32-bit `long` | LP64 |
-| `char` | 8, signed | 8, unsigned | 8, signed | TBD |
-| `short` / `int` / `long` / `long long` | 16 / 32 / 32 / 64 | 16 / 16 / 16 / none | 16 / 16 / 32 / 64 | 16 / 32 / 64 / 64 |
-| Pointer | 32 | 16 | 16 | 64 |
-| `float` / `double` / `long double` | 32 / 64 / 64 (alias) | none | 32 / 64 / 64 (alias) | 32 / 64 / 64 (alias) |
-| `size_t` / `ptrdiff_t` | 32 | 16 | 16 | 64 |
-| `intmax_t` | 64 | 16 (profile) | 64 | 64 |
-| Registers | R0–R15; F0–F15; T0–T15; R7 FP; R11 TP | R0–R4; SP/SR/PC; R4 FP | R0–R15; F0–F3; R10 `this`; R13 FP | TBD |
-| FPU / matrix | yes / yes | no / no | yes / no | TBD |
-| Atomics / guest threads | LL/SC; cluster threads | no | no | TBD |
-| EH / RTTI | v1.1 / v1.1 | no | v1.1 (16-bit format) / v1.1 | TBD |
-| TLS | static; TP = R11; dynamic v1.1 | no | no | TBD |
-| OS services | `kr32os` host services | BIOS `SYS` | `SYS` hypercalls | TBD |
-| Image | KR32 native/new | KR16 native/new | KRCompiler container (D33) | TBD |
+| Property | KR32 | KR16 | KR216 | KR232 | KR64 (placeholder) |
+|---|---|---|---|---|---|
+| Status | v1 reference | v1 C-only | plan approved; backend after KR16 | implemented (C, C++, EH per D-054) | later |
+| Word/pointer width | 32 | 16 | 16 | 32 | 64 |
+| Endianness | little | little | little | little | little |
+| Data model | ILP32 | IP16 embedded profile | IP16 with 32-bit `long` | ILP32 without a 64-bit integer | LP64 |
+| `char` | 8, signed | 8, unsigned | 8, signed | 8, signed | TBD |
+| `short` / `int` / `long` / `long long` | 16 / 32 / 32 / 64 | 16 / 16 / 16 / none | 16 / 16 / 32 / 64 | 16 / 32 / 32 / none | 16 / 32 / 64 / 64 |
+| Pointer | 32 | 16 | 16 | 32 | 64 |
+| `float` / `double` / `long double` | 32 / 64 / 64 (alias) | none | 32 / 64 / 64 (alias) | 64 / 64 / 64 (one binary64 format) | 32 / 64 / 64 (alias) |
+| `size_t` / `ptrdiff_t` | 32 | 16 | 16 | 32 | 64 |
+| `intmax_t` | 64 | 16 (profile) | 64 | 32 | 64 |
+| Registers | R0–R15; F0–F15; T0–T15; R7 FP; R11 TP | R0–R4; SP/SR/PC; R4 FP | R0–R15; F0–F3; R10 `this`; R13 FP | R0–R15; F0–F3; R6 aggregate destination; R13 FP; R15 SP | TBD |
+| FPU / matrix | yes / yes | no / no | yes / no | yes / no | TBD |
+| Atomics / guest threads | LL/SC; cluster threads | no | no | no / no | TBD |
+| EH / RTTI | v1.1 / v1.1 | no | v1.1 (16-bit format) / v1.1 | yes (D-054) / yes | TBD |
+| TLS | static; TP = R11; dynamic v1.1 | no | no | no | TBD |
+| OS services | `kr32os` host services | BIOS `SYS` | `SYS` hypercalls | `SYS` hypercalls | TBD |
+| Image | KR32 native/new | KR16 native/new | KRCompiler container (D33) | KRCompiler container (ADR 0058) | TBD |
 
 ### 4.2 Target descriptor
 
@@ -650,6 +650,10 @@ Lowering *quality* is not an optimisation level. A literal operand instead of a 
 
 **`-O1`:** mem2reg, constant folding, dead code elimination, common subexpression elimination, copy propagation, CFG simplification, branch folding, peepholes, graph-colouring register allocation. No inlining, LTO, loop-invariant code motion, or vectorisation in v1.
 
+The default with no `-O` flag is `-O1` ([D-052](#appendix-a--decision-log), [ADR 0060](docs/decisions/0060-o1-default.md)).
+
+**`-O2` and `-Os`:** §8.8's `-O1` pipeline plus `inline_small_functions`; on the targets whose debug format can still describe a register location (KR32 and KR16), named locals are promoted out of their frame slots, and the text pipeline runs to a second fixed point kept only when it makes the text smaller. `-Os` takes the same path as `-O2` in v1; the size-oriented divergence is not implemented.
+
 The optimiser MUST preserve:
 
 - `volatile` semantics;
@@ -861,7 +865,7 @@ The model is a new profile value (`Ip16Long32`), not `Ip16`: KR16's `long` is 16
 - `type_info` layout: vtable pointer, name pointer, flags; `dynamic_cast` and `typeid` runtime helpers.
 - Exceptions: table-driven (A8e). Each function has an exception descriptor with call-site ranges, landing pads, cleanup actions, and type filters. A personality routine selects handlers; an unwinder walks frames and restores registers. `__cxa_throw`, `__cxa_begin_catch`, `__cxa_end_catch`, `__cxa_rethrow`, `__cxa_allocate_exception`, and `__cxa_free_exception` are runtime entry points.
 - Cross-TU EH metadata is merged by the linker into a single table.
-- `-fno-exceptions` and `-fno-rtti` profiles are supported for targets/programs that do not use them; the standard library subset must degrade to abort/terminate.
+- `-fno-exceptions` rejects `throw`, `try`, and `catch` and suppresses cleanup landing pads; on a target whose descriptor table is invoke-only that leaves no `.cpp_except` section, while KR32 still emits its per-function frame-size descriptor. `-fno-rtti` rejects `typeid` and `dynamic_cast` and clears the vtable's reserved RTTI word; the class typeinfo that `throw`/`catch` matching still names is emitted, and a class whose metadata nothing names carries none. Both flags are per translation unit; mixing them is safe only when a class whose metadata is emitted in a `-fno-rtti` unit is not named by `typeid` or `dynamic_cast` in another. The standard library subset must degrade to abort/terminate.
 - The exact descriptor encoding is defined in `docs/abi.md` before v1.1. KR32’s existing `.cpp_except` is a reference, not a frozen format.
 
 ### 10.5 Varargs
@@ -1603,7 +1607,7 @@ Survey decision IDs use the `S-G` prefix to avoid collision with acceptance gate
 
 | D-051 | KR232 target | KR232 is a fifth VM target, extending D-002's list: `DataModel::Ilp32` with `long_long_bits` 0 (no 64-bit integer type), signed `char`, one binary64 floating-point format (`float_bits` and `long_double_bits` 64), 32-bit pointers, and `size_t`/`ptrdiff_t`/`wchar_t`/`intmax_t` 32; `TargetId::Kr232` with KRO and KDBG target ID 5; descriptor schema v2 unchanged, with `this_register` unset and `sret_register` 6; `has_fpu`, `has_cpp`, and `has_rtti` on, `has_matrix`/`has_atomics`/`has_threads`/`has_tls` off, and `has_eh` on per D-054; `AggregateRules::MemoryOnly`; and `docs/abi-kr232.md` as its ABI appendix (ADR 0057). | The kr232 plan's §2.2–§2.5 decisions are compiler contracts — memory-class aggregates, no 64-bit integers, signed `char`, a 64-bit floating format — and §5 adds the R6 aggregate destination. Reusing `Ip16Long32` would move every pointer off 32 bits; a new `DataModel` is unnecessary because the only difference from ILP32 is an absent 64-bit type, which one profile field expresses. | [ADR 0057](docs/decisions/0057-kr232-target-profile.md) |
 
-| D-052 | Default optimisation level | A build with no `-O` flag is `-O1`; `-O0` stays available as an explicit level. The level-identity test asserts no-flag == `-O1`, `-O1` deterministic, and `-O0` different. KR216 and KR232 run the `-O1` passes that do not create `phi` until their backends lower it. | `-O1` was non-default only because it miscompiled the KR32 runtime; with the allocator call-lowering and callee-saved-register defects fixed, the full suite passes at `-O1` and the optimiser is the path every user should get. | [ADR 0060](docs/decisions/0060-o1-default.md) |
+| D-052 | Default optimisation level | A build with no `-O` flag is `-O1`; `-O0`, `-O2` and `-Os` stay available as explicit levels, and `-O1` remains the default. `-O2` and `-Os` add inlining, promotion of named locals on KR32 and KR16, and a second text-pipeline fixed point (§8.8); they do not change this decision. The level-identity test asserts no-flag == `-O1`, `-O1` deterministic, and `-O0` different. KR216 and KR232 run the `-O1` passes that do not create `phi` until their backends lower it. | `-O1` was non-default only because it miscompiled the KR32 runtime; with the allocator call-lowering and callee-saved-register defects fixed, the full suite passes at `-O1` and the optimiser is the path every user should get. | [ADR 0060](docs/decisions/0060-o1-default.md) |
 | D-053 | Target and ABI corrections | KR232 has one binary64 format (`float_bits` 64); `this` is argument 0 on KR216 and KR232 with `this_register` unset; KR232 R8 is caller-saved; KR216 aggregates are `MemoryOnly` (IRGen now takes the hidden-pointer path from the recorded frontend parameter type, so an instantiated template body is covered); KR216 alignment is `min(size, 8)`; KR216's default stack top is `0xF000`; KR32 returns floating point in F0 and treats every aggregate above 8 bytes as `sret`; C++ symbols are `<Class>_<method>`, not Itanium. | The 2026-11-27 documentation audit compared the shipped compiler with the frozen appendices and the plan; each item is a place where code and text disagreed, and the owner chose the documented or the shipped behaviour on that date. | [audit](docs/planning/documentation-audit-2026-11-27.md) |
 | D-054 | KR232 exception handling | KR232 gains complete C++ exception handling on par with KR32 (ADR 0065): `has_eh` on; a 32-bit `.cpp_except` descriptor (magic `0x48453233`, no `frame_size`, emitted for every function with an `invoke`); landing pads entered with the exception in R2 and its typeinfo in R3, after the pad prologue restores `SP = FP − (frame_size + 4 × popcount(ENTER mask))`; the unwinder in `targets/kr232/runtime/eh.s`; weak `_Unwind_Resume`/`__krc_current_exception` stubs in `fileio_full.s` overridden by the strong `eh.s` definitions; uncaught exceptions exit 134. | D-051 introduced KR232 with `has_eh` off; this supersedes that clause. The fixed `[FP]`/`[FP+4]` chain removes `frame_size` from the table, but the pad still restores SP because `ENTER` leaves it below FP and KR232 has no `SETSP`. The kr232 plan carries this as decision 2.9 and milestone M6 (§15), approved as revision 0.19 on 2026-11-28. | [ADR 0065](docs/decisions/0065-kr232-exceptions.md) |
 

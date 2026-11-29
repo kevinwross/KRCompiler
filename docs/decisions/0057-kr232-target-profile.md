@@ -94,9 +94,10 @@ register, so the callee never has to know which of its arguments arrived where.
 
 `has_fpu`, `has_cpp` and `has_rtti` are true. `has_matrix`, `has_atomics`,
 `has_threads`, `has_tls` and `has_eh` are false; `backend_available` is true.
-`has_rtti` is documentation rather than enforcement — the front end has no
-`-fno-rtti` — and the full runtime supplies `__krc_dynamic_cast` (amended
-2026-11-27, audit B2/A8).
+`has_rtti` describes the target's capability rather than an enforcement switch,
+and `-fno-rtti` opts a translation unit out of it; the full runtime supplies
+`__krc_dynamic_cast` (amended 2026-11-27, audit B2/A8; amended 2026-11-29 for
+the flag).
 
 ### ABI appendix
 

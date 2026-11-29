@@ -96,8 +96,10 @@ program. Construction no longer allocates a table; it stores the address of
 - A program that never constructs a polymorphic object no longer allocates a
   table per object, and every object's metadata is shared and read-only.
 - Type identity is per program, not per translation unit.
-- `-fno-rtti` is not implemented: RTTI is always emitted for polymorphic
-  classes, and there is no profile flag yet.
+- `-fno-rtti` rejects `typeid` and `dynamic_cast`, clears the vtable's reserved
+  RTTI word, and omits the `_ZTI`/`_ZTS` pair that nothing else names; the slot
+  and the typeinfo exception matching needs stay, so the layout is unchanged
+  (amended 2026-11-29).
 - `typeid` of a non-class type is rejected with a diagnostic rather than
   producing a `_ZTIi`-style object.
 - `dynamic_cast` to a reference, cross-casts between siblings, multiple and
