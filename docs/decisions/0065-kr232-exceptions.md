@@ -56,18 +56,20 @@ updated to match the answers before the status becomes accepted.
 - `-fno-exceptions` continues to disable the feature for a translation unit or
   program; a program built with it has no `.cpp_except` section and no EH
   runtime dependency.
-- The supported semantics match KR32: `throw` of a class type, catch by reference
-  and by `const` reference, cleanup landing pads that run destructors in reverse
-  construction order, `_Unwind_Resume` chaining, `__cxa_rethrow`, uncaught
-  exceptions terminating the program, and catch matching through the target's
-  typeinfo.
-- **Catch by value is not part of M6.** Every target, KR32 included, rejects
-  `catch (T e)` in IRGen today (`catch requires a reference to a class type`),
-  so ADR 0026's stated copy-into-parameter rule was never implemented on any
-  target. M6 delivers reference and `const`-reference handlers, which is the
-  KR32 parity this ADR promises. A by-value handler — with its copy-construction,
-  slicing and handler-scope destruction rules — is a separate all-target language
-  feature and is recorded as a follow-up, not claimed here.
+- The supported semantics match KR32 and go to the language contract: `throw` of
+  a class type; catch by value, by reference and by `const` reference, including
+  the unnamed `catch (T)` form; cleanup landing pads that run destructors in
+  reverse construction order; `_Unwind_Resume` chaining; `__cxa_rethrow`; the
+  exception object destroyed once when its handler exits; uncaught exceptions
+  terminating the program; and catch matching through the target's typeinfo.
+- A by-value handler copy-initialises the handler's parameter from the exception
+  object using the class's copy constructor, or the implicit field-wise copy when
+  there is none, and installs the handler's static vtable so a thrown derived
+  object slices correctly. The parameter is a handler-scope automatic object and
+  is destroyed on normal exit and during propagation. This was a follow-up the
+  owner directed on 2026-11-29, after the first implementation round correctly
+  found that every target rejected `catch (T e)`; the kr232 plan records the
+  restored gate as revision 0.21.
 - An exception that would be caught by no frame terminates with exit status
   **134**, the same value KR32 uses.
 
@@ -223,8 +225,8 @@ The change is accepted only with executed rows, not link-only rows:
 - `krc_link_exception_cleanup_kr232` and `krc_run_exception_cleanup_kr232` —
   a destructor runs while the exception propagates, and the handler observes
   the value.
-- Catch by reference and by `const` reference (by-value handlers are rejected on
-  every target today and are a follow-up, not this gate); nested frames;
+- Catch by value, by reference and by `const` reference (including the unnamed
+  by-value form); nested frames;
   `rethrow`; an exception caught in a different translation unit; and an
   uncaught exception exiting 134.
 - A program built with `-fno-exceptions` has no `.cpp_except` section and
@@ -630,19 +632,25 @@ its shape is now the ADR's wording:
 
 No source, test or build file changed for any of this.
 
-## Implementation errata (2026-11-29)
+## Implementation errata and follow-ups (2026-11-29)
 
-Three findings from implementing and testing the decision. None changes the
-design; the first two correct claims, the third is outside the ADR.
+Findings from implementing, testing and then extending the decision. None changes
+the design; the first corrects an early claim, the others are defects the work
+exposed and fixed, except where noted.
 
-1. **Catch by value is removed from the M6 gate.** The claim in §Capability and
-   §Tests was wrong about every target: IRGen rejects `catch (T e)` with
-   `catch requires a reference to a class type`, KR32 included, so ADR 0026's
-   copy-into-parameter rule was never implemented. The owner approved the
-   correction on 2026-11-29; the ADR now promises reference and
-   `const`-reference handlers, which is the KR32 parity it was written for, and
-   the kr232 plan records the correction as revision 0.20. A by-value handler is
-   a separate all-target language feature, not a KR232 backend task.
+1. **Catch by value was excluded, then implemented.** The first round found that
+   every target rejected `catch (T e)` with `catch requires a reference to a
+   class type`, KR32 included, so ADR 0026's copy-into-parameter rule had never
+   been implemented. The owner first approved a reference-only correction (kr232
+   plan 0.20), then directed the feature itself; the capability paragraph and
+   tests above were restored, the kr232 plan records 0.21, and the lowering now
+   copies with a declared copy constructor or the implicit field-wise copy,
+   installs the handler's static vtable for slicing, destroys the parameter on
+   normal exit and during propagation, and accepts the unnamed `catch (T)` form.
+   Recorded limits: the implicit copy does not run nested subobjects' user copy
+   constructors (the compiler's existing implicit-copy behaviour), a throwing
+   copy constructor propagates because `noexcept` is not modelled, and a
+   `return` out of a handler still skips `__cxa_end_catch` (pre-existing).
 
 2. **Cross-TU catch needed a linker fix.** The gate's cross-translation-unit row
    first exited 134: each TU emitted its own weak `_ZTICrossError`, and the
@@ -654,7 +662,43 @@ design; the first two correct claims, the third is outside the ADR.
    passes, and a linker unit test pins the weak rule. This was a pre-existing
    defect (KR32 had it too), not a KR232 exception-design problem.
 
-3. **A pre-existing KR232 hang, reported not fixed.** `krc -c --target kr232` on
-   a translation unit with no function (even an empty file) hangs; it reproduces
-   on the pre-change tree, does not affect KR32/KR16/KR216, and is unrelated to
-   this ADR. It is not on the M6 gate.
+3. **The no-function hang was a pass-chain out-of-bounds, now fixed.**
+   `krc -c --target kr232` on a translation unit with no function (even an empty
+   file) never exited. The front end, IRGen and the assembler were fine: the
+   KR232 post-emission text passes assumed a non-empty control-flow graph, and
+   `reuse_frame_addresses_across_blocks` (and the next pass) indexed
+   `entries[0]` on zero blocks. In the debug build that raised an MSVC debug-STL
+   assertion dialog owned by `krc.exe`, so the process blocked on the modal; a
+   release build would have written out of bounds. Both passes now return the
+   text unchanged when the flow has no blocks, and 16 rows (empty and global-only
+   sources, asm and object, all four targets) pin it.
+
+4. **The exception object's destructor was never called, now fixed.**
+   `__cxa_end_catch` freed the exception header without invoking the destructor
+   the unwinder stores at `header + 4`, so a caught exception object leaked its
+   destructor. It now calls the destructor with `header + 16` before releasing
+   the header. The same defect existed in KR32's `libc.c` and was fixed there
+   too; KR216 already did it. `exceptions.cpp` now asserts exactly two destructor
+   calls (the unwound local and the exception object) with distinct addresses,
+   and the KR232 `throwtest` reproduction prints the final `D:Boom` at a heap
+   address. One pre-existing path still skips the call: a handler that exits by
+   throwing a *different* exception or by `return` does not emit
+   `__cxa_end_catch`, so the old exception object's destructor is deferred. The
+   catch-forms fixture asserts the current counts for those paths and says so;
+   fixing them is separate IRGen work, not a runtime-contract change.
+
+5. **A cleanup-chain liveness defect was exposed and fixed.** When a handler
+   body owned a destructible object and left by throw or rethrow, the enclosing
+   cleanup pad had no direct invoke edge and was emitted as `unreachable`, so its
+   destructors were skipped and the resume branched into a trap. `emit_cleanup_pads`
+   now closes the live set over `pad.enclosing` before deciding which pads are
+   dead; `exception_cleanup.cpp` pins the chain.
+
+6. **The KR232 text passes emitted phantom trailing lines, now fixed.** Six
+   split loops used `start <= text.size()`, so each pass re-added an empty final
+   line and `-O1` assembly ended with seven newlines instead of one. They now use
+   `start < text.size()`; `.text` and `.data` payloads are byte-identical before
+   and after, while the assembly-text hash that names internal `.L<hex>_` debug
+   labels shifts, so `.debug_info`, the build ID and the CRC change at `-O1` and
+   above (`-O0` is unchanged). A row asserts exactly one trailing newline and
+   that all four levels agree.
