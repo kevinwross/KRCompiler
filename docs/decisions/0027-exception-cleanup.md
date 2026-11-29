@@ -96,3 +96,15 @@ them**; the fall-through path still reaches the scope's exit and runs its own.
   alive at another, and flags add state for every object.
 - Emit the destructor calls inline before every `throw` statement: rejected
   because it misses exceptions raised by calls, which is the common case.
+
+## Errata (2026-11-29)
+
+The handler-exit work for ADR 0065 found a pre-existing base defect in this
+chain. `note_scope_cleanup` starts a pad's snapshot at zero when its enclosing
+pad is a catch pad, because a try body's pad chains to its catch pad and the
+catch pad is not in `cleanup_pads_`. An object declared outside a `try` can
+therefore be destroyed before the handler runs and again at scope exit, and a
+by-value catch parameter can be destroyed by a nested try body's pad while the
+handler still uses it. It reproduces on the pre-M6 compiler and is not fixed
+here; the fix is to record the try body's cleanup mark as coverage for its catch
+pad, the same mechanism the new handler-exit pad uses.

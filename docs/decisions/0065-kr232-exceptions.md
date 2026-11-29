@@ -648,9 +648,8 @@ exposed and fixed, except where noted.
    installs the handler's static vtable for slicing, destroys the parameter on
    normal exit and during propagation, and accepts the unnamed `catch (T)` form.
    Recorded limits: the implicit copy does not run nested subobjects' user copy
-   constructors (the compiler's existing implicit-copy behaviour), a throwing
-   copy constructor propagates because `noexcept` is not modelled, and a
-   `return` out of a handler still skips `__cxa_end_catch` (pre-existing).
+   constructors (the compiler's existing implicit-copy behaviour), and a throwing
+   copy constructor propagates because `noexcept` is not modelled.
 
 2. **Cross-TU catch needed a linker fix.** The gate's cross-translation-unit row
    first exited 134: each TU emitted its own weak `_ZTICrossError`, and the
@@ -681,11 +680,20 @@ exposed and fixed, except where noted.
    too; KR216 already did it. `exceptions.cpp` now asserts exactly two destructor
    calls (the unwound local and the exception object) with distinct addresses,
    and the KR232 `throwtest` reproduction prints the final `D:Boom` at a heap
-   address. One pre-existing path still skips the call: a handler that exits by
-   throwing a *different* exception or by `return` does not emit
-   `__cxa_end_catch`, so the old exception object's destructor is deferred. The
-   catch-forms fixture asserts the current counts for those paths and says so;
-   fixing them is separate IRGen work, not a runtime-contract change.
+   address. Every handler-exit path now reaches the call: a new `catch.exit`
+   landing pad compares the exception currently unwinding with the one the
+   handler caught. A `throw;` rethrow is the same object, so the pad resumes
+   without ending the catch; a handler that throws a *different* exception runs
+   its locals' cleanups and then `__cxa_begin_catch(saved)`,
+   `__cxa_end_catch()` (destroying the old object), `__cxa_begin_catch(new)`
+   before resuming — the begin/end/begin sequence is required because
+   `__cxa_throw` has already published the new exception. A `return` from a
+   handler interleaves its cleanups with `__cxa_end_catch` at each active
+   handler mark, innermost first. `exception_cleanup.cpp` and
+   `kr232_catch_forms.cpp` pin all four paths (normal, new throw, rethrow,
+   return) with destructor-order digits. Still uncorrected: `goto` out of a
+   handler runs no cleanups (pre-existing), and a throwing copy constructor at
+   handler entry leaves the old catch unended (the `noexcept` limitation above).
 
 5. **A cleanup-chain liveness defect was exposed and fixed.** When a handler
    body owned a destructible object and left by throw or rethrow, the enclosing
@@ -702,3 +710,14 @@ exposed and fixed, except where noted.
    labels shifts, so `.debug_info`, the build ID and the CRC change at `-O1` and
    above (`-O0` is unchanged). A row asserts exactly one trailing newline and
    that all four levels agree.
+
+7. **A cleanup-pad base defect outside handlers is reported, not fixed.** The
+   handler-exit work found a pre-existing ADR 0027 defect: `note_scope_cleanup`
+   starts a pad's snapshot at zero when its enclosing pad is a catch pad, and a
+   try body's pad is not itself in `cleanup_pads_`. An object declared outside a
+   `try` can therefore be destroyed before the handler runs and again at scope
+   exit, and a by-value catch parameter can be destroyed by a nested try body's
+   pad while the handler is still using it. It reproduces on the pre-M6 compiler
+   and is outside this ADR's design; the fix belongs in the ADR 0027 cleanup
+   chain (record the try body's cleanup mark as coverage for its catch pad).
+   Recorded in ADR 0027's errata.
