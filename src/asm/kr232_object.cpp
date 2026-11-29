@@ -23,6 +23,42 @@ bool make_object(const Program& program, const target::TargetProfile& profile,
         }
     }
 
+    // A translation unit with no invoke emits no exception descriptor, so its
+    // `.cpp_except` contribution is empty. The assembler always lays the section
+    // out so the other sections' indexes stay stable; the object drops it when it
+    // holds no bytes and nothing names it, which is what makes ADR 0065's "a
+    // program that never throws has no `.cpp_except` section" true of the object
+    // and image rather than only of the assembly text. A section a symbol or
+    // relocation still refers to is kept even when empty.
+    std::vector<bool> keep(program.sections.size(), true);
+    std::vector<std::uint32_t> output_section(program.sections.size(), 0);
+    for (std::size_t index = 0; index < program.sections.size(); ++index) {
+        const Section& section = program.sections[index];
+        if (section.name != ".cpp_except" || !section.bytes.empty()) {
+            continue;
+        }
+        const auto referenced = [&]() {
+            for (const Symbol& symbol : program.symbols) {
+                if (symbol.section == index) {
+                    return true;
+                }
+            }
+            for (const Program::Relocation& relocation : program.relocations) {
+                if (relocation.section == index) {
+                    return true;
+                }
+            }
+            return false;
+        }();
+        keep[index] = referenced;
+    }
+    {
+        std::uint32_t next = 0;
+        for (std::size_t index = 0; index < program.sections.size(); ++index) {
+            output_section[index] = keep[index] ? next++ : std::numeric_limits<std::uint32_t>::max();
+        }
+    }
+
     object = linker::KroObject{};
     object.kind = linker::KroKind::Object;
     object.target_id = linker::kROTargetId(profile.id);
@@ -30,9 +66,14 @@ bool make_object(const Program& program, const target::TargetProfile& profile,
     object.pointer_width = static_cast<std::uint8_t>(profile.pointer_bits);
     object.endianness = 0;  // little
 
-    for (const Section& section : program.sections) {
+    for (std::size_t index = 0; index < program.sections.size(); ++index) {
+        if (!keep[index]) {
+            continue;
+        }
+        const Section& section = program.sections[index];
         linker::KroSection out;
         out.name = section.name;
+        out.type = section.type;
         out.alignment = section.alignment;
         out.flags = section.flags;
         out.size = section.bytes.size();
@@ -42,7 +83,7 @@ bool make_object(const Program& program, const target::TargetProfile& profile,
     for (const Symbol& symbol : program.symbols) {
         linker::KroSymbol out;
         out.name = symbol.name;
-        out.section = symbol.section;
+        out.section = output_section[symbol.section];
         out.value = symbol.offset;
         out.size = symbol.size;
         out.binding =
@@ -75,7 +116,7 @@ bool make_object(const Program& program, const target::TargetProfile& profile,
             object.symbols.push_back(std::move(external));
         }
         linker::KroRelocation out;
-        out.section = relocation.section;
+        out.section = output_section[relocation.section];
         out.offset = relocation.offset;
         out.width = relocation.absolute ? 4u : 2u;
         out.type = relocation.absolute ? linker::KroRelocationType::Abs32

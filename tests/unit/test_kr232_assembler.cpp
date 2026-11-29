@@ -42,7 +42,7 @@ TEST_CASE("kr232 assembly places instructions, data and labels") {
     std::string error;
     REQUIRE_MESSAGE(assemble(source, "fixture.s", program, error), error);
 
-    REQUIRE(program.program.sections.size() == 3);  // text, data, debug bridge
+    REQUIRE(program.program.sections.size() == 4);  // text, data, bridge, exception
     const std::vector<std::uint8_t>& text = program.program.sections[0].bytes;
     const std::vector<std::uint8_t>& data = program.program.sections[1].bytes;
 
@@ -98,6 +98,122 @@ TEST_CASE("kr232 assembly places instructions, data and labels") {
     CHECK(program.lines[0].line == 4);
     CHECK(program.lines[0].offset == 0);
     CHECK(program.lines[0].file == "fixture.s");
+}
+
+TEST_CASE("kr232 assembly places a .cpp_except descriptor table with relocations") {
+    // The shape the backend emits: a word-multiple descriptor of absolute
+    // addresses, bracketed by `.cpp_except`/`.text`, with the three code labels
+    // defined outside the table. A label inside the table is placed in that
+    // section, and every symbolic word becomes an absolute relocation there.
+    const std::string source =
+        ".text\n"
+        "main:\n"
+        "  nop\n"
+        "  ret\n"
+        ".cpp_except\n"
+        "table:\n"
+        "  .word 0x48453233\n"
+        "  .word main\n"
+        "  .word after\n"
+        "  .word 1\n"
+        "  .word main\n"
+        "  .word after\n"
+        "  .word pad\n"
+        ".text\n"
+        "after:\n"
+        "  ret\n"
+        "pad:\n"
+        "  halt\n";
+
+    AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(assemble(source, "eh.s", program, error), error);
+
+    REQUIRE(program.program.sections.size() == 4);  // text, data, bridge, exception
+    const auto& exception = program.program.sections[3];
+    CHECK(exception.name == ".cpp_except");
+    CHECK(exception.flags == 1);  // allocated, read-only (ADR 0065)
+    CHECK(exception.alignment == 4);
+    CHECK(exception.type == krc::linker::KroSectionType::Other);
+    REQUIRE(exception.bytes.size() == 7 * 4);
+    CHECK(read32(exception.bytes, 0) == 0x48453233u);
+    // The region count is a number; every symbolic word is zero until the linker
+    // fills it.
+    CHECK(read32(exception.bytes, 12) == 1u);
+    for (const std::size_t at : {std::size_t{4}, std::size_t{8}, std::size_t{16},
+                                 std::size_t{20}, std::size_t{24}}) {
+        CHECK(read32(exception.bytes, at) == 0u);
+    }
+
+    // `table` is a label in section 3; `main`, `after` and `pad` stay in text.
+    for (const auto& symbol : program.program.symbols) {
+        if (symbol.name == "table") {
+            CHECK(symbol.section == 3);
+            CHECK(symbol.offset == 0);
+        } else if (symbol.name == "main") {
+            CHECK(symbol.section == 0);
+            CHECK(symbol.offset == 0);
+        } else if (symbol.name == "after") {
+            CHECK(symbol.section == 0);
+            CHECK(symbol.offset == 2);
+        } else if (symbol.name == "pad") {
+            CHECK(symbol.section == 0);
+            CHECK(symbol.offset == 3);
+        }
+    }
+
+    // Five symbolic words: the magic and the region count are numbers, so only
+    // the addresses carry a relocation, all in section 3.
+    REQUIRE(program.program.relocations.size() == 5);
+    const std::uint32_t offsets[] = {4, 8, 16, 20, 24};
+    for (std::size_t index = 0; index < 5; ++index) {
+        CHECK(program.program.relocations[index].section == 3);
+        CHECK(program.program.relocations[index].absolute);
+        CHECK(program.program.relocations[index].offset == offsets[index]);
+    }
+
+    // The object writer carries the section, its type and flags through, and the
+    // relocations become four-byte absolute relocations in that section.
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::linker::KroObject object;
+    REQUIRE(krc::asm_kr232::make_object(program.program, profile, object, error));
+    REQUIRE(object.sections.size() == 4);
+    CHECK(object.sections[3].name == ".cpp_except");
+    CHECK(object.sections[3].type == krc::linker::KroSectionType::Other);
+    CHECK(object.sections[3].flags == 1);
+    REQUIRE(object.relocations.size() == 5);
+    for (const auto& relocation : object.relocations) {
+        CHECK(relocation.section == 3);
+        CHECK(relocation.type == krc::linker::KroRelocationType::Abs32);
+        CHECK(relocation.width == 4);
+    }
+}
+
+TEST_CASE("a kr232 object with no descriptor has no .cpp_except section") {
+    // A unit with no invoke emits no descriptor: the assembler still lays the
+    // section out (so the other indexes stay stable) but the object writer drops
+    // an empty, unreferenced `.cpp_except`, which is what makes a program that
+    // never throws carry no `.cpp_except` at all (ADR 0065).
+    const std::string source =
+        ".globl main\n"
+        ".text\n"
+        "main:\n"
+        "  nop\n"
+        "  ret\n";
+    AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(assemble(source, "plain.s", program, error), error);
+    // The assembler's fixed layout keeps the fourth index even when unused.
+    REQUIRE(program.program.sections.size() == 4);
+    CHECK(program.program.sections[3].bytes.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::linker::KroObject object;
+    REQUIRE(krc::asm_kr232::make_object(program.program, profile, object, error));
+    REQUIRE(object.sections.size() == 3);
+    CHECK(object.sections[0].name == ".text");
+    CHECK(object.sections[1].name == ".data");
+    CHECK(object.sections[2].name == ".debug_info");
 }
 
 TEST_CASE("kr232 assembly reports an undefined label and a bad directive") {

@@ -17,6 +17,10 @@ struct Section {
     std::uint64_t alignment = 4;
     // Container flags: 1 alloc, 2 write, 4 execute, 8 debug. Text is the default.
     std::uint16_t flags = 5;
+    // The KRO section type the linker merges by, keeps through section GC and
+    // copies to the image. `.cpp_except` is `Other`, the type the KR32 writer
+    // gives its descriptor table; a debug section is `Debug` so GC keeps it.
+    linker::KroSectionType type = linker::KroSectionType::None;
 };
 
 struct Symbol {

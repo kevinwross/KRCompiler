@@ -90,13 +90,43 @@ struct Relaxation {
     std::size_t next_site = 0;
 };
 
+// The object's section order. A label, a `.word`/`.byte` or a relocation names
+// its section by this index, and the object writer writes the sections in this
+// order (the linker merges them by name).
+constexpr std::uint32_t kTextSection = 0;
+constexpr std::uint32_t kDataSection = 1;
+constexpr std::uint32_t kDebugSection = 2;
+constexpr std::uint32_t kExceptionSection = 3;
+
+std::string_view section_name(std::uint32_t section) {
+    switch (section) {
+    case kTextSection:
+        return ".text";
+    case kDataSection:
+        return ".data";
+    case kDebugSection:
+        return ".debug_info";
+    default:
+        return ".cpp_except";
+    }
+}
+
 bool assemble_once(std::string_view source, std::string_view file_name,
                    const std::set<std::size_t>& far, Relaxation& relaxation,
                    AssembledProgram& out, std::string& error) {
     out = AssembledProgram{};
-    out.program.sections.push_back(Section{".text", {}, 4, 5});
-    out.program.sections.push_back(Section{".data", {}, 4, 3});
-    out.program.sections.push_back(Section{".debug_info", {}, 1, 8});
+    out.program.sections.push_back(
+        Section{".text", {}, 4, 5, linker::KroSectionType::Text});
+    out.program.sections.push_back(
+        Section{".data", {}, 4, 3, linker::KroSectionType::Data});
+    out.program.sections.push_back(
+        Section{".debug_info", {}, 1, 8, linker::KroSectionType::Debug});
+    // `.cpp_except` is ordinary allocated memory the unwinder reads, so its
+    // bytes travel in the image but no program writes them: alloc only, not
+    // write and not execute (ADR 0065). Its own alignment keeps every
+    // descriptor word 4-byte aligned once the linker merges and pads it.
+    out.program.sections.push_back(
+        Section{".cpp_except", {}, 4, 1, linker::KroSectionType::Other});
 
     std::map<std::string, std::uint32_t> labels;   // label -> offset in its section
     std::map<std::string, std::uint32_t> label_section;
@@ -136,8 +166,19 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     // extra files take 2, 3, ... in first-seen order.
     std::vector<std::string> extra_sources;
     std::uint32_t current_source = 1;
-    std::uint32_t data_offset = 0;
-    bool in_data = false;
+    // The section a label, a data word or an instruction currently belongs to.
+    // `.debug_info` is never selected: its bytes are the bridge this assembler
+    // builds at the end.
+    std::uint32_t current_section = kTextSection;
+    // Offset of the current section's bytes; the section vector holds the bytes,
+    // so this is just a named view. `.text` offsets are the same number the
+    // emitter uses for instruction positions.
+    const auto section_bytes = [&](std::uint32_t section) -> std::vector<std::uint8_t>& {
+        return out.program.sections[section].bytes;
+    };
+    const auto section_offset = [&](std::uint32_t section) -> std::uint32_t {
+        return static_cast<std::uint32_t>(out.program.sections[section].bytes.size());
+    };
     // `.debug_line N` sets the source line the following instructions belong to,
     // and `.debug_line 0` says the following code has no source line at all: no L
     // record is then written for it. Until the first directive is seen (a
@@ -174,12 +215,18 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         if (line.empty()) {
             continue;
         }
+        // `.cpp_except` comes first: it is the one directive whose name starts
+        // with `.c` and must not be mistaken for anything else.
+        if (line.rfind(".cpp_except", 0) == 0) {
+            current_section = kExceptionSection;
+            continue;
+        }
         if (line.rfind(".text", 0) == 0) {
-            in_data = false;
+            current_section = kTextSection;
             continue;
         }
         if (line.rfind(".data", 0) == 0) {
-            in_data = true;
+            current_section = kDataSection;
             continue;
         }
         if (line.rfind(".globl", 0) == 0) {
@@ -306,19 +353,19 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                     const bool numeric = stop != nullptr && *stop == '\0';
                     // A word may name a symbol: that is what a vtable element is, and
                     // the linker fills its address through an absolute relocation.
+                    // The same shape is a `.cpp_except` descriptor address.
                     if (!numeric && word && is_label_operand(piece)) {
-                        std::vector<std::uint8_t>& words = out.program.sections[1].bytes;
+                        std::vector<std::uint8_t>& words = section_bytes(current_section);
                         const std::uint32_t field = static_cast<std::uint32_t>(words.size());
                         for (unsigned i = 0; i < 4; ++i) {
                             words.push_back(0);
                         }
                         Program::Relocation relocation;
-                        relocation.section = 1;
+                        relocation.section = current_section;
                         relocation.offset = field;
                         relocation.symbol = piece;
                         relocation.absolute = true;
                         out.program.relocations.push_back(std::move(relocation));
-                        data_offset += 4;
                         if (comma == std::string::npos) {
                             break;
                         }
@@ -330,12 +377,11 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                                 piece + "'";
                         return false;
                     }
-                    std::vector<std::uint8_t>& bytes = out.program.sections[1].bytes;
+                    std::vector<std::uint8_t>& bytes = section_bytes(current_section);
                     const unsigned width = word ? 4 : 1;
                     for (unsigned i = 0; i < width; ++i) {
                         bytes.push_back(static_cast<std::uint8_t>((value >> (8 * i)) & 0xFF));
                     }
-                    data_offset += width;
                 }
                 if (comma == std::string::npos) {
                     break;
@@ -346,13 +392,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         }
         std::string label;
         if (parse_label(line, label)) {
-            if (in_data) {
-                labels[label] = data_offset;
-                label_section[label] = 1;
-            } else {
-                labels[label] = static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
-                label_section[label] = 0;
-            }
+            labels[label] = section_offset(current_section);
+            label_section[label] = current_section;
             continue;
         }
         if (line[0] == '.') {
@@ -368,9 +409,10 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         if (is_branch && space != std::string::npos) {
             const std::string operand = trim(line.substr(space + 1));
             if (is_label_operand(operand) && !is_register_operand(operand)) {
-                if (in_data) {
+                if (current_section != kTextSection) {
                     error = "line " + std::to_string(line_number) +
-                            ": an instruction cannot appear in .data";
+                            ": an instruction cannot appear in " +
+                            std::string(section_name(current_section));
                     return false;
                 }
                 // `call` and `jmp` to a label use the three-byte rel16 form plus a
@@ -509,9 +551,10 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             error = "line " + std::to_string(line_number) + ": " + encode_error;
             return false;
         }
-        if (in_data) {
+        if (current_section != kTextSection) {
             error = "line " + std::to_string(line_number) +
-                    ": an instruction cannot appear in .data";
+                    ": an instruction cannot appear in " +
+                    std::string(section_name(current_section));
             return false;
         }
         const std::uint32_t offset =
@@ -600,9 +643,7 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         for (std::size_t i = 0; i < starts.size(); ++i) {
             const std::uint32_t section = starts[i].first;
             const std::uint32_t start = starts[i].second;
-            std::uint32_t end =
-                section == 0 ? static_cast<std::uint32_t>(out.program.sections[0].bytes.size())
-                             : static_cast<std::uint32_t>(data_offset);
+            std::uint32_t end = section_offset(section);
             for (std::size_t j = i + 1; j < starts.size(); ++j) {
                 if (starts[j].first == section) {
                     end = starts[j].second;
