@@ -35,6 +35,7 @@ void print_usage(std::ostream& out) {
         << "  --target=NAME          Select kr32, kr16, kr216, kr232, or kr64\n"
         << "  -std=c11               Compile as C11 (the default)\n"
         << "  -std=c++17             Compile as C++ (also c++11, c++14)\n"
+        << "  -fno-exceptions        Reject throw, try, and catch; no exception metadata\n"
         << "  -fsyntax-only          Preprocess, parse, and check only\n"
         << "  -E                     Preprocess only, to stdout\n"
         << "  --dump-ast             Print the parsed AST\n"
@@ -475,6 +476,9 @@ int main(int argc, char** argv) {
     bool dump_symbols = false;
     bool json_output = false;
     bool cxx_mode = false;
+    // Exception handling is on unless `-fno-exceptions` is given, which makes
+    // the front end reject `throw`, `try`, and `catch`.
+    bool exceptions = true;
     std::string output_path;
     std::string sysroot_path = KRC_SYSROOT_DIR;
 
@@ -524,6 +528,10 @@ int main(int argc, char** argv) {
             if (value != "c11") {
                 return fail("only -std=c11 and the C++ subset are supported");
             }
+            continue;
+        }
+        if (argument == "-fno-exceptions") {
+            exceptions = false;
             continue;
         }
         if (argument == "-fsyntax-only") {
@@ -729,6 +737,7 @@ int main(int argc, char** argv) {
     toolchain::Options options;
     options.target = to_target(*target_id);
     options.cxx = cxx_mode;
+    options.exceptions = exceptions;
     options.optimize = optimization;
     options.include_paths = include_paths;
     if (emit_assembly || emit_object) {

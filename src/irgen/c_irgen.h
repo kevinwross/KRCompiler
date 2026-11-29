@@ -20,8 +20,12 @@ namespace krc::irgen {
 
 class CIRGen {
 public:
+    // `exceptions` is false under `-fno-exceptions`: no cleanup landing pad is
+    // created, so a translation unit that never throws carries no `.cpp_except`
+    // section even when it has objects with destructors.
     CIRGen(frontend::Sema& sema, const frontend::AstNode& translation_unit,
-           const target::TargetProfile& profile, frontend::DiagnosticEngine& diagnostics);
+           const target::TargetProfile& profile, frontend::DiagnosticEngine& diagnostics,
+           bool exceptions = true);
 
     [[nodiscard]] std::unique_ptr<ir::Module> generate();
     [[nodiscard]] bool had_error() const { return had_error_; }
@@ -279,6 +283,7 @@ private:
     const frontend::AstNode& unit_;
     const target::TargetProfile& profile_;
     frontend::DiagnosticEngine& diagnostics_;
+    bool exceptions_enabled_ = true;
     std::unique_ptr<ir::Module> module_;
     std::unordered_map<std::string, ir::Function*> functions_;
     std::unordered_map<std::string, std::vector<ir::Function*>> class_constructors_;

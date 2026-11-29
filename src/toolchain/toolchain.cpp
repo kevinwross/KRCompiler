@@ -635,14 +635,14 @@ CompileResult compile(const Source& source, const Options& options) {
         return result;
     }
 
-    frontend::Sema sema(diagnostics, profile, options.cxx);
+    frontend::Sema sema(diagnostics, profile, options.cxx, options.exceptions);
     sema.analyze(*ast);
     if (diagnostics.has_errors() || options.stage == Stage::Syntax) {
         finish_compile(result, diagnostics, sources);
         return result;
     }
 
-    irgen::CIRGen irgen(sema, *ast, profile, diagnostics);
+    irgen::CIRGen irgen(sema, *ast, profile, diagnostics, options.exceptions);
     auto module = irgen.generate();
     if (!module) {
         finish_compile(result, diagnostics, sources);

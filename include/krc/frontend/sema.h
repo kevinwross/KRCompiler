@@ -18,8 +18,12 @@ namespace krc::frontend {
 
 class Sema {
 public:
+    // `exceptions` is false when the translation unit is compiled with
+    // `-fno-exceptions`: a `throw` or `try` statement is then rejected rather
+    // than lowered, so the diagnostic comes from the front end and not from a
+    // backend that cannot unwind.
     Sema(DiagnosticEngine& diagnostics, const target::TargetProfile& profile,
-         bool cxx_mode = false);
+         bool cxx_mode = false, bool exceptions = true);
     ~Sema();
 
     void analyze(const AstNode& translation_unit);
@@ -355,6 +359,8 @@ private:
     DiagnosticEngine& diagnostics_;
     const target::TargetProfile& profile_;
     bool cxx_mode_ = false;
+    // True unless `-fno-exceptions` selected this translation unit.
+    bool exceptions_enabled_ = true;
 
     TypePtr void_type_;
     TypePtr bool_type_;

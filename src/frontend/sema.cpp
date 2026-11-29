@@ -16,6 +16,11 @@ namespace krc::frontend {
 
 namespace {
 
+// The diagnostic a `throw` or `try` gets when `-fno-exceptions` is in force.
+// Named once so every rejected construct says the same thing.
+constexpr std::string_view kExceptionsDisabled =
+    "exception handling is disabled by -fno-exceptions";
+
 bool is_declarator_kind(AstKind kind) {
     return kind == AstKind::Declarator || kind == AstKind::PointerDeclarator ||
            kind == AstKind::ReferenceDeclarator ||
@@ -83,8 +88,9 @@ bool declarator_has_label(const AstNode& declarator, const std::string& label) {
 }  // namespace
 
 Sema::Sema(DiagnosticEngine& diagnostics, const target::TargetProfile& profile,
-           bool cxx_mode)
-    : diagnostics_(diagnostics), profile_(profile), cxx_mode_(cxx_mode) {
+           bool cxx_mode, bool exceptions)
+    : diagnostics_(diagnostics), profile_(profile), cxx_mode_(cxx_mode),
+      exceptions_enabled_(exceptions) {
     void_type_ = make_builtin(TypeKind::Void);
     bool_type_ = make_builtin(TypeKind::Bool, true);
     char_type_ = make_builtin(TypeKind::Char, profile_.char_unsigned);
@@ -3281,6 +3287,10 @@ void Sema::analyze_statement(const AstNode& statement) {
         }
         break;
     case AstKind::ThrowStatement: {
+        if (!exceptions_enabled_) {
+            error(statement.location, std::string(kExceptionsDisabled));
+            break;
+        }
         if (statement.children.empty() || !statement.children.front()) {
             if (handler_depth_ == 0) {
                 error(statement.location,
@@ -3295,6 +3305,12 @@ void Sema::analyze_statement(const AstNode& statement) {
         break;
     }
     case AstKind::TryStatement: {
+        // A `try` carries its `catch` clauses, so refusing the statement covers
+        // both: there is no `catch` outside a `try`.
+        if (!exceptions_enabled_) {
+            error(statement.location, std::string(kExceptionsDisabled));
+            break;
+        }
         if (statement.children.empty() || !statement.children.front()) {
             break;
         }

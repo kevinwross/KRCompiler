@@ -1088,11 +1088,12 @@ void CIRGen::note_scope_cleanup() {
     if (scope_pads_.empty() || !current_function_) {
         return;
     }
-    // A target without exceptions has nothing to unwind into, so a cleanup pad
-    // would only turn ordinary calls into invokes the backend cannot lower. The
-    // destructors still run on every normal exit, through
+    // A target without exceptions, or a unit compiled with -fno-exceptions, has
+    // nothing to unwind into, so a cleanup pad would only turn ordinary calls
+    // into invokes and emit a `.cpp_except` descriptor for a program that never
+    // throws. The destructors still run on every normal exit, through
     // emit_cleanups_for_exit.
-    if (!profile_.has_eh) {
+    if (!profile_.has_eh || !exceptions_enabled_) {
         return;
     }
     // A pad already in force that covers every live cleanup needs no successor:

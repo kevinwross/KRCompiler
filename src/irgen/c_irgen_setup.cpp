@@ -3,8 +3,10 @@
 namespace krc::irgen {
 
 CIRGen::CIRGen(frontend::Sema& sema, const frontend::AstNode& translation_unit,
-               const target::TargetProfile& profile, frontend::DiagnosticEngine& diagnostics)
+               const target::TargetProfile& profile, frontend::DiagnosticEngine& diagnostics,
+               bool exceptions)
     : sema_(sema), unit_(translation_unit), profile_(profile), diagnostics_(diagnostics),
+      exceptions_enabled_(exceptions),
       module_(std::make_unique<ir::Module>(profile.id)), builder_(module_->types()) {}
 
 bool CIRGen::is_referenced(ir::Function* target) const {

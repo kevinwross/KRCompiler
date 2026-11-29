@@ -80,6 +80,10 @@ struct Options {
     // C++ mode. Named explicitly rather than inferred from the source name: a
     // host may compile text that came from a string and has no extension.
     bool cxx = false;
+    // Exception handling. True is the language default; `-fno-exceptions` clears
+    // it, which rejects `throw`, `try`, and `catch` and makes code generation
+    // emit no `.cpp_except` section or cleanup landing pads.
+    bool exceptions = true;
     // Emit the textual `.debug_info` bridge into a produced object. It is the
     // input `attach_kdbg` converts while linking, and the bridge remains until
     // the debuggers consume KDBG directly (ADR 0008, ADR 0009).
