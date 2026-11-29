@@ -460,16 +460,20 @@ The compiler defaults to `c++11` for `.cpp` files until `c++17` is stable. `-std
 
 ### 6.3 Feature matrix per target
 
-| Feature | KR32 | KR16 |
-|---|---|---|
-| C11 subset | yes | yes, minus `float`/`double`/`long long` |
-| C++ core | yes | no (v1 C-only) |
-| Matrix/transform builtins | yes | no |
-| Atomics / guest threads | yes | no |
-| EH / RTTI | v1.1 | no |
-| TLS | static v1.0; dynamic v1.1 | no |
-| Debugger | yes | C debugger |
-| Host services | kr32os ABI | BIOS `SYS` |
+| Feature | KR32 | KR16 | KR216 | KR232 |
+|---|---|---|---|---|
+| C11 subset | yes | yes, minus `float`/`double`/`long long` | yes | yes, minus `long long` |
+| C++ core | yes | no (v1 C-only) | yes | yes |
+| Matrix/transform builtins | yes | no | no | no |
+| Atomics / guest threads | yes | no | no | no |
+| EH / RTTI | v1.1 | no | yes (16-bit format) | yes (D-054) |
+| TLS | static v1.0; dynamic v1.1 | no | no | no |
+| Debugger | yes | C debugger | yes | yes |
+| Host services | kr32os ABI | BIOS `SYS` | `SYS` hypercalls | `SYS` hypercalls |
+
+The matrix covers the language and runtime features that differ by target; §4.1
+and Appendix C carry the per-target data model and capability values. KR64 has a
+profile and no code generator, so it is not a row here.
 
 An unsupported feature/target combination MUST produce a specific diagnostic, for example:
 
@@ -1597,10 +1601,11 @@ Survey decision IDs use the `S-G` prefix to avoid collision with acceptance gate
 
 | D-050 | KR216 target | KR216 is a fourth VM target, extending D-002's list: `DataModel::Ip16Long32` (`int` 16, `long` 32, `long long` 64, pointer 16, `char` signed, alignment `min(size, 8)`), `TargetId::Kr216` with KRO and KDBG target ID 4, descriptor schema v2 with `this_register` unset and `sret_register` R6, `has_fpu` and `has_cpp` on and `has_eh`/`has_rtti` on since the 16-bit EH descriptor (ADR 0055) landed, and `docs/abi-kr216.md` as its ABI appendix (ADR 0053). | KR16's IP16 profile has a 16-bit `long` and no floating point, so reusing it would truncate every 32-bit value; reusing ILP32 would double every pointer and spill on a 64 KiB machine. `this` travels as argument 0; R6 is the aggregate destination. | [ADR 0053](docs/decisions/0053-kr216-target-profile.md) |
 
-| D-051 | KR232 target | KR232 is a fifth VM target, extending D-002's list: `DataModel::Ilp32` with `long_long_bits` 0 (no 64-bit integer type), signed `char`, one binary64 floating-point format (`float_bits` and `long_double_bits` 64), 32-bit pointers, and `size_t`/`ptrdiff_t`/`wchar_t`/`intmax_t` 32; `TargetId::Kr232` with KRO and KDBG target ID 5; descriptor schema v2 unchanged, with `this_register` unset and `sret_register` 6; `has_fpu`, `has_cpp`, and `has_rtti` on, `has_matrix`/`has_atomics`/`has_threads`/`has_tls`/`has_eh` off; `AggregateRules::MemoryOnly`; and `docs/abi-kr232.md` as its ABI appendix (ADR 0057). | The kr232 plan's §2.2–§2.5 decisions are compiler contracts — memory-class aggregates, no 64-bit integers, signed `char`, a 64-bit floating format — and §5 adds the R6 aggregate destination. Reusing `Ip16Long32` would move every pointer off 32 bits; a new `DataModel` is unnecessary because the only difference from ILP32 is an absent 64-bit type, which one profile field expresses. | [ADR 0057](docs/decisions/0057-kr232-target-profile.md) |
+| D-051 | KR232 target | KR232 is a fifth VM target, extending D-002's list: `DataModel::Ilp32` with `long_long_bits` 0 (no 64-bit integer type), signed `char`, one binary64 floating-point format (`float_bits` and `long_double_bits` 64), 32-bit pointers, and `size_t`/`ptrdiff_t`/`wchar_t`/`intmax_t` 32; `TargetId::Kr232` with KRO and KDBG target ID 5; descriptor schema v2 unchanged, with `this_register` unset and `sret_register` 6; `has_fpu`, `has_cpp`, and `has_rtti` on, `has_matrix`/`has_atomics`/`has_threads`/`has_tls` off, and `has_eh` on per D-054; `AggregateRules::MemoryOnly`; and `docs/abi-kr232.md` as its ABI appendix (ADR 0057). | The kr232 plan's §2.2–§2.5 decisions are compiler contracts — memory-class aggregates, no 64-bit integers, signed `char`, a 64-bit floating format — and §5 adds the R6 aggregate destination. Reusing `Ip16Long32` would move every pointer off 32 bits; a new `DataModel` is unnecessary because the only difference from ILP32 is an absent 64-bit type, which one profile field expresses. | [ADR 0057](docs/decisions/0057-kr232-target-profile.md) |
 
 | D-052 | Default optimisation level | A build with no `-O` flag is `-O1`; `-O0` stays available as an explicit level. The level-identity test asserts no-flag == `-O1`, `-O1` deterministic, and `-O0` different. KR216 and KR232 run the `-O1` passes that do not create `phi` until their backends lower it. | `-O1` was non-default only because it miscompiled the KR32 runtime; with the allocator call-lowering and callee-saved-register defects fixed, the full suite passes at `-O1` and the optimiser is the path every user should get. | [ADR 0060](docs/decisions/0060-o1-default.md) |
 | D-053 | Target and ABI corrections | KR232 has one binary64 format (`float_bits` 64); `this` is argument 0 on KR216 and KR232 with `this_register` unset; KR232 R8 is caller-saved; KR216 aggregates are `MemoryOnly` (IRGen now takes the hidden-pointer path from the recorded frontend parameter type, so an instantiated template body is covered); KR216 alignment is `min(size, 8)`; KR216's default stack top is `0xF000`; KR32 returns floating point in F0 and treats every aggregate above 8 bytes as `sret`; C++ symbols are `<Class>_<method>`, not Itanium. | The 2026-11-27 documentation audit compared the shipped compiler with the frozen appendices and the plan; each item is a place where code and text disagreed, and the owner chose the documented or the shipped behaviour on that date. | [audit](docs/planning/documentation-audit-2026-11-27.md) |
+| D-054 | KR232 exception handling | KR232 gains complete C++ exception handling on par with KR32 (ADR 0065): `has_eh` on; a 32-bit `.cpp_except` descriptor (magic `0x48453233`, no `frame_size`, emitted for every function with an `invoke`); landing pads entered with the exception in R2 and its typeinfo in R3, after the pad prologue restores `SP = FP − (frame_size + 4 × popcount(ENTER mask))`; the unwinder in `targets/kr232/runtime/eh.s`; weak `_Unwind_Resume`/`__krc_current_exception` stubs in `fileio_full.s` overridden by the strong `eh.s` definitions; uncaught exceptions exit 134. | D-051 introduced KR232 with `has_eh` off; this supersedes that clause. The fixed `[FP]`/`[FP+4]` chain removes `frame_size` from the table, but the pad still restores SP because `ENTER` leaves it below FP and KR232 has no `SETSP`. The kr232 plan carries this as decision 2.9 and milestone M6 (§15), approved as revision 0.19 on 2026-11-28. | [ADR 0065](docs/decisions/0065-kr232-exceptions.md) |
 
 Changing a `D-xxx` decision requires editing its row here and adding an ADR under `docs/decisions/` when the change touches ABI, object format, symbol format, target description, or IR.
 
@@ -1666,7 +1671,7 @@ Each fixture gets a feature tag, source file:line provenance, and expected outpu
 | Debug | yes | C | yes (KDBG 4) | TBD |
 | C++ | yes | yes | yes | TBD |
 
-KR232, added after this table was approved ([D-051](#appendix-a--decision-log), [ADR 0057](docs/decisions/0057-kr232-target-profile.md)): Ilp32 with no 64-bit integer, signed `char`, one binary64 floating-point format (`float` and `double` both eight bytes), 32-bit pointers, F0–F3, no matrix/atomics/threads/TLS/EH, `SYS` services, KDBG target 5, C++ and a backend present. `_ZTI` is emitted and the full runtime provides `__krc_dynamic_cast`.
+KR232, added after this table was approved ([D-051](#appendix-a--decision-log), [ADR 0057](docs/decisions/0057-kr232-target-profile.md)): Ilp32 with no 64-bit integer, signed `char`, one binary64 floating-point format (`float` and `double` both eight bytes), 32-bit pointers, F0–F3, no matrix/atomics/threads/TLS, EH on per [D-054](#appendix-a--decision-log) ([ADR 0065](docs/decisions/0065-kr232-exceptions.md)), `SYS` services, KDBG target 5, C++ and a backend present. `_ZTI` is emitted and the full runtime provides `__krc_dynamic_cast`.
 
 ---
 

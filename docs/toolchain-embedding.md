@@ -102,6 +102,7 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 |---|---|
 | `target` | `Kr32`, `Kr16`, `Kr64`, `Kr216`, or `Kr232`; `Kr64` has a profile but no code generator, so it is accepted up to `Stage::Ir` and `Stage::Assembly` is rejected |
 | `cxx` | C++ mode; named explicitly rather than inferred from a file name |
+| `exceptions` | exception handling; `false` rejects `throw`, `try`, and `catch` and suppresses cleanup landing pads, which is what `-fno-exceptions` sets |
 | `debug` | emit the `.debug_info` bridge into a produced VM object: KR32, KR16, and KR216 from the backend, KR232 from its assembler |
 | `optimize` | `0` = `-O0`, `1` = `-O1` (the default), `2` = `-O2`, `3` = `-Os` |
 | `stage` | `Syntax`, `Ir` or `Assembly`; a syntax check never reaches the backend |

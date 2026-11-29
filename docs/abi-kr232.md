@@ -4,8 +4,11 @@
 The data model, register roles, calling convention, frame layout and aggregate
 rules are fixed by `kr232-plan.md` 0.18 (§2, §5) and `kr232-isa.md` 0.4, and
 recorded in [ADR 0057](decisions/0057-kr232-target-profile.md). The container is
-[ADR 0058](decisions/0058-kr232-image-container.md). Where this appendix and the
-plan disagree, the plan is the authority until the freeze.
+[ADR 0058](decisions/0058-kr232-image-container.md). C++ exception handling is
+fixed by [ADR 0065](decisions/0065-kr232-exceptions.md)
+([D-054](../plan.md#appendix-a--decision-log)), which lands with the kr232 plan's
+M6. Where this appendix and the plan disagree, the plan is the authority until
+the freeze.
 
 ## Data model
 
@@ -196,6 +199,117 @@ that uses `dynamic_cast` links and runs against it. The minimal `libc.c` runtime
 does not provide the helper; a program linked against that one fails with the
 symbol named.
 
+## Exception handling
+
+C++ exceptions use the `.cpp_except` table-driven design of
+[ADR 0026](decisions/0026-exception-descriptors.md). The record shape, the
+landing-pad entry registers and the terminate status below are fixed for KR232
+by [ADR 0065](decisions/0065-kr232-exceptions.md)
+([D-054](../plan.md#appendix-a--decision-log)). The unwinder walks the `[FP]`
+frame chain; the `R12` exception frame pointer is the hardware trap chain and
+takes no part in C++ exception handling.
+
+**Descriptor.** `.cpp_except` is an allocated, read-only section of the object
+and of the run image. The linker merges every object's section by name, defines
+`__krc_eh_start` and `__krc_eh_end` around the merged bytes, and keeps the
+section when section GC runs.
+
+Fields are 32-bit little-endian words, 4-byte aligned; every address is
+absolute and the linker patches it. A descriptor is four header words followed
+by three words per region:
+
+| Offset | Field |
+|---|---|
+| 0 | magic `0x48453233` ("32EH") |
+| 4 | `func_start` — first byte of the function |
+| 8 | `func_end` — first byte after the function |
+| 12 | `region_count` |
+| 16 | `region_count` × { `start_pc`, `end_pc`, `landing_pad` } |
+
+A record is therefore `16 + 12 × region_count` bytes.
+
+A descriptor is emitted for every function that contains an `invoke`, and for no
+other function: the record names protected call sites, and a function with no
+`invoke` has none. `start_pc` is the first instruction of the `invoke`, `end_pc`
+is inclusive and is the return address the call leaves, and `landing_pad` is the
+address the unwinder enters for that site; a lookup matches when
+`start_pc ≤ pc ≤ end_pc`.
+
+The record has no `frame_size` field, unlike KR32's and KR216's. The fixed
+`[FP]`/`[FP+4]` chain steps a frame without one, and the pad restores SP from
+emitted code (below), so the table stores neither a frame size nor a pad stack
+pointer.
+
+**Landing-pad entry.** The unwinder sets FP to the frame that owns the pad and
+enters it with the exception object in **R2** — the object pointer,
+`header + 16` — and its typeinfo in **R3**. KR32's R0/R1 entry is not available
+here: R0 and R1 read as constants on this target.
+
+The pad's first instructions restore the stack pointer, before any instruction
+that can call, to the value `ENTER` left when it allocated the frame:
+
+```text
+SP = FP − (frame_size + 4 × popcount(ENTER mask))
+```
+
+The backend computes the frame size and the `ENTER` mask for its own frame
+layout, so the restore is emitted code, not a descriptor field; one encoding is
+`ld rX, #-(delta)` then `add r15, r13, rX`. The pad then copies R2 and R3 into
+the 8-byte EH scratch slot that its prologue reserves. Only a function with a
+landing pad carries the slot; every other function keeps its existing frame.
+
+**Exception object header.** The exception object is preceded by a 16-byte
+header, so the object pointer — including the entry register R2 — is
+`header + 16`:
+
+| Offset from header | Word |
+|---|---|
+| 0 | `typeinfo` |
+| 4 | `destructor` |
+| 8 | previous exception |
+| 12 | spare |
+
+`targets/kr232/runtime/libc_full.c` provides the allocation and bookkeeping
+helpers for the header: `__cxa_allocate_exception`, `__cxa_free_exception`,
+`__cxa_begin_catch`, `__cxa_end_catch`, `__cxa_rethrow` and `__krc_eh_matches`.
+A catch clause matches through `__krc_eh_matches(thrown_typeinfo, &_ZTI<T>)`,
+which walks the single-inheritance typeinfo chain.
+
+**Unwinder and runtime split.** `targets/kr232/runtime/eh.s` provides
+`__cxa_throw`, `_Unwind_Resume`, `__krc_eh_lookup(pc)` and the walk:
+
+- `__cxa_throw(object, typeinfo, destructor)` writes the header at
+  `object - 16`, stores its address in `__krc_current_exception`, and starts the
+  walk with the unwinder's frame register R8 loaded from R13, the throwing
+  function's frame pointer, and its PC register R9 loaded from the return
+  address at `[SP]`.
+- `_Unwind_Resume(exception)` continues the walk from the resume call site
+  without stepping a frame: R9 is the return address at `[SP]` and R8 is the
+  resuming function's frame, R13.
+- The walk looks up the descriptor covering R9. When a region matches it loads
+  the current exception from `__krc_current_exception`, sets R2 to
+  `header + 16` and R3 to the header's typeinfo, and jumps to the landing pad,
+  whose prologue has restored SP. Otherwise it steps with `R9 = [R8 + 4]` and
+  `R8 = [R8]`. When R8 reaches 0 no frame handles the exception and the program
+  exits with status **134**.
+- `__krc_eh_lookup(pc)` scans the merged table and returns the landing pad, or
+  0. It publishes no frame size.
+
+R8 and R9 are the unwinder's own state, not ABI inputs or outputs. A cleanup
+landing pad destroys the automatic objects of the scope it protects in reverse
+construction order and continues the walk with `_Unwind_Resume`
+([ADR 0027](decisions/0027-exception-cleanup.md)); there is no personality
+routine.
+
+`libc_full.c` references `_Unwind_Resume` and `__krc_current_exception`
+unconditionally. `fileio_full.s` therefore defines both as weak symbols — a trap
+stub for `_Unwind_Resume` and a zero word for `__krc_current_exception` — and
+`eh.s` defines both strongly. The linker prefers a strong definition over a weak
+one, so a program that never throws links `libc_full` alone and carries no
+unwinder, while a program that links `eh.s` gets the real unwinder.
+`__cxa_throw` exists only in `eh.s`, so a throwing program that omits it fails at
+link with `undefined symbol '__cxa_throw'`.
+
 ## Floating point
 
 F0–F3 are binary64 registers, 64 bits each, all caller-saved. `FLD`/`FST` move
@@ -241,8 +355,8 @@ inside kernel RAM):
 
 - KRO target id **5**, little-endian, 32-bit target addresses, with the frozen
   64-bit canonical header and relocation fields (ADR 0005).
-- Sections: `.text`, `.rodata`, `.data`, `.bss`, `.init_array`, `.fini_array` and
-  `.kdbg`, plus a 4-byte `.reset` at `0x0100` for a kernel image.
+- Sections: `.text`, `.rodata`, `.data`, `.bss`, `.init_array`, `.fini_array`,
+  `.cpp_except` and `.kdbg`, plus a 4-byte `.reset` at `0x0100` for a kernel image.
 - Relocations are the common absolute and PC-relative families.
 - The image is a `.kr232` container per [ADR 0058](decisions/0058-kr232-image-container.md):
   magic, container and ABI version, target id 5, sections, entry, image base and
@@ -257,7 +371,6 @@ inside kernel RAM):
 ## Deferred
 
 - 64-bit integers, and every library function that would need one.
-- Exceptions (`has_eh` false), and with them catch-clause type matching.
 - Multiple inheritance and virtual bases.
 - `.init_array` and the global-destructor path.
 - Threads, atomics and TLS.

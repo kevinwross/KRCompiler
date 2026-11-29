@@ -131,8 +131,16 @@ carries a `puts` stub (section 6).
 |---|---|---|---|---|
 | KR32 | `targets/kr32/runtime/crt0.s` | `stage/sysroot/kr32/lib/libkrcrt.kro` | `targets/kr32/runtime/fileio.s` | `targets/kr32/runtime/eh.s` |
 | KR16 | `targets/kr16/runtime/crt0.s` | `stage/sysroot/kr16/lib/libkrcrt.kro` | `libkrcrt_host.kro` and `libkrcrt_fileio.kro` in the same directory | not applicable |
-| KR232 | `targets/kr232/runtime/crt0.s` | built from `targets/kr232/runtime/libc.c` or `libc_full.c` | `targets/kr232/runtime/fileio_full.s` for the full library | not applicable |
+| KR232 | `targets/kr232/runtime/crt0.s` | built from `targets/kr232/runtime/libc.c` or `libc_full.c` | `targets/kr232/runtime/fileio_full.s` for the full library | `targets/kr232/runtime/eh.s` |
 | KR216 | `targets/kr216/runtime/crt0.s` | built from `targets/kr216/runtime/libc.c` | `targets/kr216/runtime/syscalls.s` and `targets/kr216/runtime/display.c` (the SYS 5 text display) | `targets/kr216/runtime/eh.s` |
+
+On KR232 the exception runtime is linked only by a program that throws.
+`fileio_full.s` defines `_Unwind_Resume` and `__krc_current_exception` weakly, so
+a program that never throws resolves them from the full library and needs no
+`eh.s`; a throwing program adds `targets/kr232/runtime/eh.s`, whose strong
+definitions replace the stubs and which supplies `__cxa_throw`. A throwing
+program linked without `eh.s` fails with
+`krld: undefined symbol '__cxa_throw'`.
 
 `crt0.s` defines `_start`, which is the linker's default entry symbol. The
 startup calls `main` and passes the returned status to the VM's exit service.
@@ -545,6 +553,9 @@ a call or branch this far from its target needs --far-calls (krc -c --far-calls)
 The flag is a compile-time decision because the call encoding is fixed when the
 object is written; adding it to `krld` afterwards cannot widen an emitted call.
 
+A program that throws adds `targets/kr232/runtime/eh.s` to the link line; one
+that never throws needs no unwinder (the runtime table in section 2).
+
 ### Entry and base
 
 `krld`'s default entry `_start` and the KR232 startup work together: `crt0.s`
@@ -658,8 +669,10 @@ Known limits:
 what the compiler supports; a program that needs a facility the subset omits
 fails at compile time or at link, not silently.
 
-Exceptions use the C++ ABI runtime in `libkrcrt.kro` plus `eh.s` on KR32. A
-program that throws must link both, exactly as the C link line does.
+Exceptions use the C++ ABI runtime — `libkrcrt.kro` on KR32, `libc.c` on KR216,
+`libc_full.c` on KR232 — plus `eh.s`. A program that throws must link both,
+exactly as the C link line does; on KR232 a program that never throws needs no
+`eh.s`.
 
 ## 11. Command reference
 
@@ -678,6 +691,7 @@ krc image [options] objects... -o image
 | `--target=NAME`, `--target NAME` | Select `kr32` (default), `kr16`, `kr216`, `kr232`, or `kr64` |
 | `-std=c11` | C11, the default |
 | `-std=c++11`, `-std=c++14`, `-std=c++17` | Compile as C++ |
+| `-fno-exceptions` | Reject `throw`, `try`, and `catch` with `exception handling is disabled by -fno-exceptions`, and suppress cleanup landing pads; exception handling is enabled when the flag is absent |
 | `-E` | Preprocess only; tokens go to stdout |
 | `-fsyntax-only` | Preprocess, parse, and check; no code generation |
 | `--dump-ast` | Print the parsed AST |
@@ -853,6 +867,7 @@ the line, and marks the column. Linker errors are one-line `krld:` messages.
 | `undefined symbol 'puts'` | The runtime object was not linked | Add `libkrcrt.kro` (and the target's other runtime objects) |
 | `undefined symbol 'krc_sys_getchar'` | `fileio.s` is missing on a KR32 link | Add `targets/kr32/runtime/fileio.s` |
 | `undefined symbol '__krc_current_exception'` | `eh.s` is missing on a KR32 link | Add `targets/kr32/runtime/eh.s` |
+| `undefined symbol '__cxa_throw'` | `eh.s` is missing on a KR232 link of a throwing program | Add `targets/kr232/runtime/eh.s` |
 | `duplicate symbol 'main'` | The same object was listed twice, or two sources define the symbol | Link each object once |
 | `entry symbol '_start' is not defined` | No startup object, or a custom entry name | Add `crt0.s` or pass `--entry=NAME` |
 | `objects have different target IDs` | A KR32 object and a KR16 object in one link | Link one target at a time |
