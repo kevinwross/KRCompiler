@@ -647,9 +647,20 @@ exposed and fixed, except where noted.
    copies with a declared copy constructor or the implicit field-wise copy,
    installs the handler's static vtable for slicing, destroys the parameter on
    normal exit and during propagation, and accepts the unnamed `catch (T)` form.
-   Recorded limits: the implicit copy does not run nested subobjects' user copy
-   constructors (the compiler's existing implicit-copy behaviour), and a throwing
-   copy constructor propagates because `noexcept` is not modelled.
+   A follow-up batch closed both conformance edges. A shared
+   `CIRGen::emit_copy_construct` now recurses through the handler type and
+   ordinary implicit copies (`T b = a;`), so a nested member's or base's
+   user-declared copy constructor runs; trivial records still copy field/word
+   wise. A copy constructor that throws while the handler parameter is being
+   initialised now enters a `catch.copy.pad` that ends the old catch
+   (`__cxa_begin_catch`/`__cxa_end_catch`) and calls `__krc_eh_terminate`, which
+   exits 134 on KR32, KR216 and KR232, instead of letting the new exception
+   reach an outer handler. Remaining limits: by-value aggregate *argument*
+   copies still use the raw ABI copy at the call site, so nested user copy
+   constructors do not run for `f(x)` when `f` takes the record by value (changing
+   both ends would run a constructor twice or change the calling contract);
+   `noexcept` is not modelled generally; and a destructor that throws during
+   unwinding still unwinds.
 
 2. **Cross-TU catch needed a linker fix.** The gate's cross-translation-unit row
    first exited 134: each TU emitted its own weak `_ZTICrossError`, and the

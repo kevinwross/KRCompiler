@@ -279,7 +279,10 @@ which walks the single-inheritance typeinfo chain. When the handler exits,
 `__cxa_end_catch` calls the header's destructor with `header + 16` before
 releasing the object, so the exception object is destroyed exactly once at the
 end of its catch body (C++ [except.ctor]); a throw or rethrow out of a handler
-leaves the destructor to the handler that finally exits.
+leaves the destructor to the handler that finally exits. A by-value handler
+whose parameter copy constructor throws before the handler body runs enters a
+compiler-generated pad that ends the old catch and calls
+`__krc_eh_terminate`, which exits with status 134.
 
 **Unwinder and runtime split.** `targets/kr232/runtime/eh.s` provides
 `__cxa_throw`, `_Unwind_Resume`, `__krc_eh_lookup(pc)` and the walk:
