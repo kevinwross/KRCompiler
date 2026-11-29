@@ -15,6 +15,14 @@ struct Guard {
     ~Guard() { destroyed = destroyed * 10 + order; }
 };
 
+// A destructible object with no constructor: declaring it emits no call, so a
+// nested pad chain whose outer scope owns one is entered only through the inner
+// scope's pad.
+struct Nested {
+    int order;
+    ~Nested() { destroyed = destroyed * 10 + order; }
+};
+
 static void throw_with_guard(int which) {
     Guard guard(which);
     Payload payload;
@@ -91,6 +99,27 @@ int main() {
     destroyed = 0;
     if (catch_in_callee() != 1 || destroyed != 1) {
         return 5;
+    }
+
+    // The outer scope's object has no constructor call, and the throw ends the
+    // inner scope directly, so the outer pad is reached only through the inner
+    // pad's resume. Both destructors must still run, inner first.
+    destroyed = 0;
+    try {
+        Nested outer;
+        outer.order = 1;
+        {
+            Nested inner;
+            inner.order = 2;
+            Payload payload;
+            payload.value = 12;
+            throw payload;
+        }
+    } catch (Payload& payload) {
+        caught = payload.value;
+    }
+    if (caught != 12 || destroyed != 21) {
+        return 6;
     }
 
     return 42;

@@ -2541,7 +2541,10 @@ std::unique_ptr<AstNode> Parser::parse_try_statement() {
             // catch-all: no parameter
         } else {
             auto specifiers = parse_decl_specifiers();
-            auto declarator = parse_declarator(false);
+            // A handler parameter may be unnamed: `catch (T)` is a valid
+            // by-value handler, so the declarator is the abstract form a
+            // prototype parameter also allows.
+            auto declarator = parse_declarator(true);
             auto parameter =
                 make_ast(AstKind::ParameterDeclaration, catch_location);
             parameter->children.push_back(std::move(specifiers));

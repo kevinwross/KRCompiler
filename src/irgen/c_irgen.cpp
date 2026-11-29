@@ -1150,6 +1150,22 @@ void CIRGen::emit_cleanup_pads() {
             targeted.insert(terminator->default_successor);
         }
     }
+    // A pad's own resume is an edge into the pad its destructors chain to, so a
+    // chain is live when its innermost pad has a call site that unwinds into it:
+    // every enclosing pad then has a predecessor too. Close over that before
+    // deciding which pads are dead. A chain entered only through the innermost
+    // pad's resume used to have its enclosing pads emitted as `unreachable`, so
+    // the resume branched into a block that traps instead of running the rest of
+    // the destructors.
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& pad : cleanup_pads_) {
+            if (pad.block && pad.enclosing && targeted.count(pad.block) != 0 &&
+                targeted.insert(pad.enclosing).second) {
+                changed = true;
+            }
+        }
+    }
     for (auto& pad : cleanup_pads_) {
         if (!pad.block) {
             continue;

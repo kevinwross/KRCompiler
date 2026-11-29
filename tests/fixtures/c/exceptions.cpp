@@ -30,6 +30,32 @@ static void throw_deep(int code) {
     throw_derived(code);
 }
 
+// The exception object itself is destroyed when its handler exits (C++
+// [except.ctor]). Count the destructor calls so the test can tell the local
+// that was thrown from the copied exception object: the local is destroyed
+// while unwinding, the exception object after the catch body.
+static int tracked_destroyed = 0;
+static const void* tracked_first_address = nullptr;
+static const void* tracked_last_address = nullptr;
+
+struct Tracked {
+    int code;
+    ~Tracked() {
+        ++tracked_destroyed;
+        const void* address = static_cast<const void*>(this);
+        if (tracked_first_address == nullptr) {
+            tracked_first_address = address;
+        }
+        tracked_last_address = address;
+    }
+};
+
+static void throw_tracked(int code) {
+    Tracked value;
+    value.code = code;
+    throw value;
+}
+
 static int nested(int code) {
     try {
         try {
@@ -111,6 +137,45 @@ int main() {
     }
     if (from_handler != 9) {
         return 6;
+    }
+
+    // A by-value handler copies the thrown object and slices it to the
+    // handler's static type: a virtual call through a reference to the copy
+    // reaches Base::kind (1), not Derived::kind (2), and the data member
+    // crossed the copy.
+    int value_kind = 0;
+    int value_code = 0;
+    try {
+        throw_derived(8);
+    } catch (Base value) {
+        Base& sliced = value;
+        value_kind = sliced.kind();
+        value_code = value.code;
+    }
+    if (value_code != 8) {
+        return 7;
+    }
+    if (value_kind != 1) {
+        return 8;
+    }
+
+    // The copied exception object is destroyed exactly once when the handler
+    // exits, after the catch body, and it is not the thrown local.
+    int tracked_code = 0;
+    try {
+        throw_tracked(11);
+    } catch (Tracked& value) {
+        tracked_code = value.code;
+    }
+    if (tracked_code != 11) {
+        return 9;
+    }
+    if (tracked_destroyed != 2) {
+        return 10;
+    }
+    if (tracked_first_address == nullptr || tracked_last_address == nullptr ||
+        tracked_first_address == tracked_last_address) {
+        return 11;
     }
 
     return 42;

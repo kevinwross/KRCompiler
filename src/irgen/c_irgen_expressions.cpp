@@ -3908,6 +3908,74 @@ void CIRGen::emit_throw(const frontend::AstNode& statement) {
     builder_.create_unreachable();
 }
 
+ir::Value* CIRGen::emit_catch_value_copy(const frontend::RecordInfo& record,
+                                         ir::TypePtr type, ir::Value* exception) {
+    // `catch (T e)` copy-initialises the handler's parameter from the exception
+    // object (ADR 0026 §Landing pads), so the parameter is a separate object with
+    // the handler's scope for a lifetime. A class that declares a copy
+    // constructor gets it called; every other class gets the implicit copy,
+    // which for this compiler's records is a field-wise copy.
+    auto* storage = builder_.create_alloca(type, 0, "catch.variable");
+    ir::Function* copy_constructor = nullptr;
+    const auto constructors = class_constructors_.find(record.tag);
+    if (constructors != class_constructors_.end()) {
+        for (auto* candidate : constructors->second) {
+            if (!candidate || !candidate->type ||
+                candidate->type->kind != ir::TypeKind::Function ||
+                candidate->type->parameters.size() != 2) {
+                continue;
+            }
+            const auto declared = function_ast_types_.find(candidate);
+            if (declared == function_ast_types_.end() || !declared->second ||
+                declared->second->parameters.empty() ||
+                !declared->second->parameters.front()) {
+                continue;
+            }
+            const auto& parameter = *declared->second->parameters.front();
+            // The copy constructor takes an lvalue reference to this very class.
+            // A one-argument constructor whose parameter is anything else is a
+            // converting constructor, and calling it here would construct the
+            // handler's object from the wrong kind of argument.
+            if (!parameter.is_reference || parameter.is_rvalue_reference ||
+                !parameter.element ||
+                parameter.element->kind != frontend::TypeKind::Record ||
+                parameter.element->record.get() != &record) {
+                continue;
+            }
+            copy_constructor = candidate;
+            break;
+        }
+    }
+    if (copy_constructor) {
+        // A declared constructor does not install the vptr; the code that
+        // materialises the object does, as it does for a declared local. It is
+        // also what slices a polymorphic thrown object to the handler's static
+        // type instead of carrying the derived vtable into the copy.
+        emit_vtable_init(storage, type);
+        auto* destination = storage;
+        if (destination->type != copy_constructor->type->parameters[0]) {
+            destination = builder_.create(
+                ir::Opcode::BitCast, copy_constructor->type->parameters[0],
+                {storage}, "catch.copy.this");
+        }
+        auto* source = builder_.create(
+            ir::Opcode::BitCast, copy_constructor->type->parameters[1],
+            {exception}, "catch.copy.source");
+        create_call_instruction(copy_constructor, {destination, source}, nullptr,
+                                "catch.copy");
+        return storage;
+    }
+    auto* source = builder_.create(
+        ir::Opcode::BitCast, module_->types().pointer_type(type), {exception},
+        "catch.copy.source");
+    emit_copy(storage, source, type);
+    // A field-wise copy carries the thrown object's vptr across with its other
+    // fields. The handler's copy has the handler's static type, so its table --
+    // Base's, where a Derived was thrown -- is installed after the copy.
+    emit_vtable_init(storage, type);
+    return storage;
+}
+
 void CIRGen::emit_try(const frontend::AstNode& statement) {
     if (statement.children.empty() || !statement.children.front()) {
         return;
@@ -3964,19 +4032,46 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
             frontend_type = sema_.declaration_type(*parameter->children[0],
                                                    parameter->children[1].get());
         }
+        // A reference handler binds the exception object; a by-value handler
+        // copies out of it. Both name a class type (ADR 0026 §Landing pads).
+        bool by_value = false;
+        const frontend::RecordInfo* handler_record = nullptr;
+        if (!catch_all) {
+            if (!frontend_type) {
+                error(clause->location,
+                      "cannot determine the catch parameter's type");
+                continue;
+            }
+            if (frontend_type->is_reference) {
+                if (!frontend_type->element ||
+                    !frontend_type->element->record) {
+                    error(clause->location,
+                          "catch requires a class type or a reference to a "
+                          "class type");
+                    continue;
+                }
+                handler_record = frontend_type->element->record.get();
+            } else if (frontend_type->kind == frontend::TypeKind::Record &&
+                       frontend_type->record) {
+                by_value = true;
+                handler_record = frontend_type->record.get();
+            } else {
+                error(clause->location,
+                      "catch requires a class type or a reference to a class "
+                      "type");
+                continue;
+            }
+        }
         const auto type = frontend_type ? map_type(frontend_type) : nullptr;
-        if (!catch_all && (!type || !frontend_type || !frontend_type->is_reference ||
-                           !frontend_type->element ||
-                           !frontend_type->element->record)) {
-            error(clause->location, "catch requires a reference to a class type");
+        if (!catch_all && !type) {
+            error(clause->location, "cannot map the catch type to IR");
             continue;
         }
         ir::Value* condition = module_->constant_int(module_->types().bool_type(), 1);
         if (!catch_all) {
             auto* catch_typeinfo = builder_.create(
                 ir::Opcode::BitCast, byte_pointer,
-                {ensure_typeinfo(*frontend_type->element->record)},
-                "catch.type");
+                {ensure_typeinfo(*handler_record)}, "catch.type");
             auto* matched = create_call_instruction(
                 matches, {exception_type, catch_typeinfo}, int_type(), "catch.matches");
             condition = builder_.create_icmp(ir::ICmpPredicate::Ne, matched,
@@ -3990,30 +4085,63 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
         create_call_instruction(begin_catch, {exception}, byte_pointer,
                                 "catch.begin");
         push_scope();
-        if (parameter) {
-            const auto name = parameter->children.size() > 1 && parameter->children[1]
-                                  ? declarator_name(*parameter->children[1])
-                                  : std::string{};
+        // The parameter belongs to the handler's scope, so its cleanup has to
+        // leave with it. Record where the cleanup chain stood and which pad is
+        // in force outside the parameter: the parameter's own pad protects the
+        // handler body, and the pad outside it protects the parameter's
+        // destructor call on the normal exit.
+        const auto cleanup_mark = local_cleanups_.size();
+        const auto cleanup_enclosing = owned_landing_pad(current_landing_pad_);
+        ir::Function* parameter_destructor = nullptr;
+        const auto name = parameter && parameter->children.size() > 1 &&
+                                  parameter->children[1]
+                              ? declarator_name(*parameter->children[1])
+                              : std::string{};
+        if (by_value) {
+            auto* storage =
+                emit_catch_value_copy(*handler_record, type, exception);
+            parameter_destructor = ensure_member_destructor(handler_record);
+            if (parameter_destructor) {
+                local_cleanups_.push_back(
+                    {storage, parameter_destructor, 1, nullptr});
+                // A throw or rethrow leaves the handler through a pad that
+                // destroys the handler's copy before the exception moves on.
+                note_scope_cleanup();
+            }
             if (!name.empty()) {
-                // The handler sees a reference to the thrown object; the
-                // exception object already holds the thrown value.
-                auto* storage = builder_.create_alloca(type, 0, "catch.variable");
-                auto* object = builder_.create(ir::Opcode::BitCast, type,
-                                               {exception}, "catch.object");
-                builder_.create_store(object, storage);
                 declare_local(name, {storage, type, frontend_type});
             }
+        } else if (parameter && !name.empty()) {
+            // The handler sees a reference to the thrown object; the exception
+            // object already holds the thrown value.
+            auto* storage = builder_.create_alloca(type, 0, "catch.variable");
+            auto* object = builder_.create(ir::Opcode::BitCast, type,
+                                           {exception}, "catch.object");
+            builder_.create_store(object, storage);
+            declare_local(name, {storage, type, frontend_type});
         }
         emit_statement(*clause->children.back());
-        if (parameter) {
-            pop_scope();
-        }
+        pop_scope();
         // A handler that ends in a throw or rethrow leaves the catch state to
         // the propagating exception; end_catch is not reached (ADR 0026).
         if (!builder_.insert_block()->terminated()) {
+            if (parameter_destructor) {
+                // The copy is destroyed before __cxa_end_catch releases the
+                // exception, and the destructor call is protected by the pad
+                // outside the handler rather than by the copy's own pad.
+                current_landing_pad_ = cleanup_enclosing;
+                emit_cleanups_to(cleanup_mark);
+            } else {
+                local_cleanups_.resize(cleanup_mark);
+            }
             create_call_instruction(end_catch, {}, void_type, "catch.end");
             builder_.create_br(end);
+        } else {
+            // The handler body left the handler already: a return destroyed the
+            // copy through the exit path, and a throw through the cleanup pad.
+            local_cleanups_.resize(cleanup_mark);
         }
+        current_landing_pad_ = previous_pad;
         builder_.set_insert_point(next);
     }
     emit_resume(exception);

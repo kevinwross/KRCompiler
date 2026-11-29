@@ -119,6 +119,13 @@ private:
                                           const std::vector<ir::TypePtr>& parameters);
     void emit_try(const frontend::AstNode& statement);
     void emit_throw(const frontend::AstNode& statement);
+    // Copy-initialises a by-value catch parameter from the exception object and
+    // answers its storage: the class's copy constructor when one is declared,
+    // the implicit field-wise copy otherwise. A polymorphic object is sliced to
+    // the handler's static type by installing that type's vptr, not by carrying
+    // the thrown object's table across.
+    ir::Value* emit_catch_value_copy(const frontend::RecordInfo& record,
+                                     ir::TypePtr type, ir::Value* exception);
     // The landing pad of the `try` currently being lowered, or null. Set for
     // the protected body and cleared while the handler itself is emitted.
     ir::BasicBlock* current_landing_pad_ = nullptr;

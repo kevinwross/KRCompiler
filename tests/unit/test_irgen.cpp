@@ -620,6 +620,206 @@ int guarded(int value) {
     CHECK(verifier.verify(*guarded.module, verify_error));
 }
 
+TEST_CASE("A by-value catch copies through the copy constructor and destroys the copy") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracked {
+    int value;
+    Tracked() { value = 1; }
+    Tracked(const Tracked& other) { value = other.value; }
+    ~Tracked() { value = 0; }
+};
+static void raise() {
+    Tracked tracked;
+    throw tracked;
+}
+int main() {
+    try {
+        raise();
+    } catch (Tracked caught) {
+        return caught.value;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Callees reached from a `catch.handler` block, by symbol name. The copy
+    // constructor call is the handler's copy-initialisation, and the destructor
+    // call is the same copy's end-of-handler destruction.
+    const auto handler_calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block || block->name.rfind("catch.handler", 0) != 0) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(handler_calls("Tracked_ctor_1_lvalue") == 1);
+    CHECK(handler_calls("__krc_member_dtor_Tracked") == 1);
+}
+
+TEST_CASE("An unnamed by-value catch copy-initialises its temporary") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracked {
+    int value;
+    Tracked() { value = 1; }
+    Tracked(const Tracked& other) { value = other.value; }
+    ~Tracked() { value = 0; }
+};
+static void raise() {
+    Tracked tracked;
+    throw tracked;
+}
+int main() {
+    try {
+        raise();
+    } catch (Tracked) {
+        return 0;
+    }
+    return 1;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // `catch (T)` is a by-value handler with no name to bind; the parameter
+    // object still exists, so its copy constructor and destructor run.
+    const auto handler_calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block || block->name.rfind("catch.handler", 0) != 0) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(handler_calls("Tracked_ctor_1_lvalue") == 1);
+    CHECK(handler_calls("__krc_member_dtor_Tracked") == 1);
+}
+
+TEST_CASE("A by-value catch slices a polymorphic exception to the handler type") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual int kind() const { return 1; }
+    int code;
+};
+struct Derived : Base {
+    int kind() const override { return 2; }
+};
+static void raise() {
+    Derived derived;
+    derived.code = 3;
+    throw derived;
+}
+int main() {
+    try {
+        raise();
+    } catch (Base base) {
+        Base& reference = base;
+        return reference.kind();
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // A field-wise copy of the thrown Derived would carry Derived's vptr across;
+    // the handler's copy installs the handler's static type's table.
+    const auto handler_references = [&](std::string_view global_name) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block || block->name.rfind("catch.handler", 0) != 0) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction || instruction->opcode != krc::ir::Opcode::BitCast ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* global =
+                        dynamic_cast<const krc::ir::GlobalVariable*>(
+                            instruction->operands.front());
+                    if (global && global->name == global_name) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(handler_references("_ZTVBase") == 1);
+    CHECK(handler_references("_ZTVDerived") == 0);
+}
+
+TEST_CASE("A catch parameter that is not a class is diagnosed") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+int main() {
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (int value) {
+        return value;
+    }
+    return 0;
+}
+)SRC");
+    CHECK(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
 TEST_CASE("Alloca promotion refuses a named variable and an escaping temporary") {
     // `named` is a source variable: its alloca is `<name>.addr` and carries a V
     // record, so promoting it would leave the debugger pointing at a dead slot.
