@@ -84,6 +84,8 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
     cleanup_marks_.clear();
     scope_pads_.clear();
     cleanup_pads_.clear();
+    catch_exit_pads_.clear();
+    catch_handlers_.clear();
     current_landing_pad_ = nullptr;
 
     frontend::TypePtr frontend_function_type;
@@ -981,6 +983,52 @@ void CIRGen::emit_cleanups_for_exit(std::size_t mark) {
     emit_cleanup_sequence(cleanups);
 }
 
+void CIRGen::emit_return_cleanups() {
+    if (catch_handlers_.empty()) {
+        emit_cleanups_for_exit(0);
+        return;
+    }
+    // Every handler the return exits ends its catch after that handler's own
+    // automatic objects have been destroyed, innermost first. Sort the handlers
+    // by the point their parameter and locals start, in reverse construction
+    // order; a handler with no such objects (a reference handler with a body of
+    // scalars) closes before the first destructor runs.
+    std::vector<const CatchHandler*> exiting;
+    exiting.reserve(catch_handlers_.size());
+    for (auto handler = catch_handlers_.rbegin();
+         handler != catch_handlers_.rend(); ++handler) {
+        exiting.push_back(&*handler);
+    }
+    // The stack is innermost last and its marks are non-increasing outward; the
+    // stable sort keeps the innermost handler first when two handlers start at
+    // the same point.
+    std::stable_sort(exiting.begin(), exiting.end(),
+                     [](const CatchHandler* left, const CatchHandler* right) {
+                         return left->mark > right->mark;
+                     });
+    const auto void_type = module_->types().void_type();
+    auto* end_catch = ensure_runtime_function("__cxa_end_catch", void_type, {});
+    std::size_t next = 0;
+    const auto close_handlers_at = [&](std::size_t index, bool inclusive) {
+        while (next < exiting.size() &&
+               (inclusive ? exiting[next]->mark == index
+                          : exiting[next]->mark >= index)) {
+            const auto* handler = exiting[next++];
+            // Ending the catch destroys the old exception object. Its call is
+            // protected by the pad outside the handler it is ending, because the
+            // handler's own pads are about to be left.
+            current_landing_pad_ = handler->enclosing;
+            create_call_instruction(end_catch, {}, void_type, "return.end_catch");
+        }
+    };
+    // A handler that owns no live object closes before any destructor runs.
+    close_handlers_at(local_cleanups_.size(), false);
+    for (std::size_t index = local_cleanups_.size(); index > 0; --index) {
+        emit_cleanup_sequence({local_cleanups_[index - 1]});
+        close_handlers_at(index - 1, true);
+    }
+}
+
 void CIRGen::emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups) {
     for (const auto& cleanup : cleanups) {
         if (!cleanup.address || !cleanup.destructor ||
@@ -1105,6 +1153,14 @@ void CIRGen::note_scope_cleanup() {
             return;
         }
     }
+    // A catch handler's exit pad covers everything alive before the handler
+    // was entered, and its own cleanup has none of it to run.
+    for (const auto& existing : catch_exit_pads_) {
+        if (existing.block == current_landing_pad_ &&
+            existing.covered >= local_cleanups_.size()) {
+            return;
+        }
+    }
     // The pad covers the objects that exist now, not the ones the scope will
     // declare later: a construction point can unwind before they exist.
     CleanupPad pad;
@@ -1114,6 +1170,12 @@ void CIRGen::note_scope_cleanup() {
     // rest; without that, one object would be destroyed twice.
     std::size_t base = 0;
     for (const auto& existing : cleanup_pads_) {
+        if (existing.block == pad.enclosing) {
+            base = existing.covered;
+            break;
+        }
+    }
+    for (const auto& existing : catch_exit_pads_) {
         if (existing.block == pad.enclosing) {
             base = existing.covered;
             break;
@@ -1130,6 +1192,7 @@ void CIRGen::note_scope_cleanup() {
 void CIRGen::emit_cleanup_pads() {
     if (!current_function_) {
         cleanup_pads_.clear();
+        catch_exit_pads_.clear();
         return;
     }
     // A pad that no terminator unwinds into is dead: it has no predecessors, so
@@ -1156,10 +1219,17 @@ void CIRGen::emit_cleanup_pads() {
     // deciding which pads are dead. A chain entered only through the innermost
     // pad's resume used to have its enclosing pads emitted as `unreachable`, so
     // the resume branched into a block that traps instead of running the rest of
-    // the destructors.
+    // the destructors. A cleanup chain ends at a catch handler's exit pad, so
+    // that pad joins the chain the same way.
     for (bool changed = true; changed;) {
         changed = false;
         for (const auto& pad : cleanup_pads_) {
+            if (pad.block && pad.enclosing && targeted.count(pad.block) != 0 &&
+                targeted.insert(pad.enclosing).second) {
+                changed = true;
+            }
+        }
+        for (const auto& pad : catch_exit_pads_) {
             if (pad.block && pad.enclosing && targeted.count(pad.block) != 0 &&
                 targeted.insert(pad.enclosing).second) {
                 changed = true;
@@ -1194,6 +1264,71 @@ void CIRGen::emit_cleanup_pads() {
         builder_.set_insert_point(previous_block);
     }
     cleanup_pads_.clear();
+    emit_catch_exit_pads(targeted);
+    catch_exit_pads_.clear();
+}
+
+void CIRGen::emit_catch_exit_pads(
+    const std::unordered_set<const ir::BasicBlock*>& targeted) {
+    // A handler whose body cannot leave it by an exception (there is no invoke
+    // to its pad) still owns a pad block; it needs a terminator.
+    const auto void_type = module_->types().void_type();
+    const auto byte_type = module_->types().int_type(8);
+    const auto byte_pointer = module_->types().pointer_type(byte_type);
+    for (const auto& pad : catch_exit_pads_) {
+        if (!pad.block) {
+            continue;
+        }
+        auto* previous_block = builder_.insert_block();
+        builder_.set_insert_point(pad.block);
+        if (targeted.count(pad.block) == 0) {
+            builder_.create_unreachable();
+            builder_.set_insert_point(previous_block);
+            continue;
+        }
+        auto* landing = builder_.create_landingpad("catch.exit.exception");
+        auto* object_slot = builder_.create_gep(
+            byte_type, landing, {module_->constant_int(int_type(), 0)}, false,
+            "catch.exit.object.slot");
+        object_slot->type = module_->types().pointer_type(byte_pointer);
+        auto* exception = builder_.create_load(byte_pointer, object_slot, false, 0,
+                                               "catch.exit.exception");
+        auto* saved = builder_.create_load(byte_pointer, pad.saved_exception,
+                                           true, 0, "catch.exit.saved");
+        // `throw;` rethrows the handler's own exception object: that same
+        // exception continues outward and the outermost handler that exits
+        // destroys it, so this handler must not end its catch. A new `throw`
+        // object is a different object, so the handler is leaving for good and
+        // its catch ends here.
+        auto* same = builder_.create_icmp(ir::ICmpPredicate::Eq, exception, saved,
+                                          "catch.exit.rethrow");
+        auto* end_block = current_function_->add_block("catch.exit.end");
+        auto* resume_block = current_function_->add_block("catch.exit.resume");
+        emit_conditional_branch(same, resume_block, end_block);
+
+        // Rethrow: the handler's destructors have already run in the cleanup
+        // pads leading here; the exception object is not this handler's to end.
+        builder_.set_insert_point(resume_block);
+        current_landing_pad_ = pad.enclosing;
+        emit_resume(exception);
+
+        // New exception: end the old catch, which destroys the old exception
+        // object, then restore the unwinding exception as the current one so the
+        // outer handlers see the right object.
+        builder_.set_insert_point(end_block);
+        current_landing_pad_ = pad.enclosing;
+        auto* begin_catch = ensure_runtime_function("__cxa_begin_catch",
+                                                    byte_pointer, {byte_pointer});
+        auto* end_catch = ensure_runtime_function("__cxa_end_catch", void_type, {});
+        static_cast<void>(create_call_instruction(begin_catch, {saved}, byte_pointer,
+                                                  "catch.exit.old"));
+        create_call_instruction(end_catch, {}, void_type, "catch.exit.end_catch");
+        static_cast<void>(create_call_instruction(begin_catch, {exception},
+                                                  byte_pointer,
+                                                  "catch.exit.new"));
+        emit_resume(exception);
+        builder_.set_insert_point(previous_block);
+    }
 }
 
 void CIRGen::emit_resume(ir::Value* exception) {
@@ -2747,7 +2882,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
                                         current_function_->type->return_type,
                                         {value}, "reference.return");
             }
-            emit_cleanups_for_exit(0);
+            emit_return_cleanups();
             builder_.create_ret(value);
             return;
         }
@@ -2765,7 +2900,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
             // is how a forwarding wrapper read the wrong byte.
             auto converted = promote(value.value, value.type,
                                      current_function_->type->return_type);
-            emit_cleanups_for_exit(0);
+            emit_return_cleanups();
             builder_.create_ret(converted);
             return;
         }
@@ -2808,7 +2943,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
                         auto* converted = promote(
                             call, method->second->type->return_type,
                             return_type);
-                        emit_cleanups_for_exit(0);
+                        emit_return_cleanups();
                         builder_.create_ret(converted);
                         return;
                     }
@@ -2868,7 +3003,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
                             auto* converted = promote(
                                 call, method->second->type->return_type,
                                 current_function_->type->return_type);
-                            emit_cleanups_for_exit(0);
+                            emit_return_cleanups();
                             builder_.create_ret(converted);
                             return;
                         }
@@ -2888,7 +3023,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
             auto* loaded = builder_.create_load(
                 current_function_->type->return_type, storage, false, 0,
                 "return.record");
-            emit_cleanups_for_exit(0);
+            emit_return_cleanups();
             builder_.create_ret(loaded);
             return;
         }
@@ -2926,7 +3061,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
                         auto* loaded = builder_.create_load(
                             current_function_->type->return_type, storage,
                             false, 0, "return.record");
-                        emit_cleanups_for_exit(0);
+                        emit_return_cleanups();
                         builder_.create_ret(loaded);
                         return;
                     }
@@ -2938,7 +3073,7 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
     auto* converted = promote(value.value, value.type,
                               current_function_->type ? current_function_->type->return_type
                                                       : nullptr);
-    emit_cleanups_for_exit(0);
+    emit_return_cleanups();
     builder_.create_ret(converted);
 }
 
@@ -3465,6 +3600,13 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
         builder_.set_insert_point(entry);
         push_scope();
         local_cleanups_.clear();
+        // The lambda body is a separate function: its pads are emitted by
+        // generate_function, not here, so its catch state must not leak into the
+        // function that is still being lowered around this expression.
+        const auto previous_catch_exit_pads = std::move(catch_exit_pads_);
+        const auto previous_catch_handlers = std::move(catch_handlers_);
+        catch_exit_pads_.clear();
+        catch_handlers_.clear();
         auto* closure_address = builder_.create_alloca(
             module_->types().pointer_type(closure_type), 0, "__closure.addr");
         builder_.create_store(function->parameters[0].get(), closure_address);
@@ -3543,6 +3685,8 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
             }
         }
         scopes_ = std::move(previous_scopes);
+        catch_exit_pads_ = std::move(previous_catch_exit_pads);
+        catch_handlers_ = std::move(previous_catch_handlers);
         current_function_ = previous_function;
         current_class_ = previous_class;
         builder_.set_insert_point(previous_block);
@@ -3648,6 +3792,10 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
     builder_.set_insert_point(entry);
     push_scope();
     local_cleanups_.clear();
+    const auto previous_catch_exit_pads = std::move(catch_exit_pads_);
+    const auto previous_catch_handlers = std::move(catch_handlers_);
+    catch_exit_pads_.clear();
+    catch_handlers_.clear();
     for (std::size_t index = 0; index < function->parameters.size(); ++index) {
         const auto& parameter = function->parameters[index];
         auto* address = builder_.create_alloca(parameter->type, 0,
@@ -3660,6 +3808,8 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
         builder_.create_ret(module_->constant_int(ir_function_type->return_type, 0));
     }
     scopes_ = std::move(previous_scopes);
+    catch_exit_pads_ = std::move(previous_catch_exit_pads);
+    catch_handlers_ = std::move(previous_catch_handlers);
     current_function_ = previous_function;
     current_class_ = previous_class;
     builder_.set_insert_point(previous_block);

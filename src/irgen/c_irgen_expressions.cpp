@@ -4085,6 +4085,21 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
         create_call_instruction(begin_catch, {exception}, byte_pointer,
                                 "catch.begin");
         push_scope();
+        // The handler exits by an exception through its own exit pad: a new
+        // `throw` there must end this catch after the handler's automatic
+        // objects are destroyed, while a `throw;` rethrows the object saved here
+        // and must leave the catch open for the outer handler (ADR 0065 errata
+        // item 4). The saved object is what tells the two apart.
+        auto* saved_exception = builder_.create_alloca(byte_pointer, 0,
+                                                       "catch.saved");
+        // The slot is written on the ordinary path and read by the handler's
+        // exit pad, which the unwinder enters with no SSA value live. It must
+        // stay a frame slot: a promoted value would be kept in a register at the
+        // pad, and the promotion pass joins it with a phi that a landing pad
+        // cannot open its block with.
+        saved_exception->is_volatile = true;
+        builder_.create_store(exception, saved_exception, true);
+        auto* catch_exit = current_function_->add_block("catch.exit");
         // The parameter belongs to the handler's scope, so its cleanup has to
         // leave with it. Record where the cleanup chain stood and which pad is
         // in force outside the parameter: the parameter's own pad protects the
@@ -4092,14 +4107,23 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
         // destructor call on the normal exit.
         const auto cleanup_mark = local_cleanups_.size();
         const auto cleanup_enclosing = owned_landing_pad(current_landing_pad_);
+        catch_exit_pads_.push_back(
+            {catch_exit, cleanup_enclosing, saved_exception, cleanup_mark});
+        catch_handlers_.push_back({cleanup_mark, cleanup_enclosing});
         ir::Function* parameter_destructor = nullptr;
         const auto name = parameter && parameter->children.size() > 1 &&
                                   parameter->children[1]
                               ? declarator_name(*parameter->children[1])
                               : std::string{};
         if (by_value) {
+            // The copy still runs under the pad in force outside the handler, as
+            // it did before the handler took ownership of the catch: a copy
+            // constructor that throws propagates the existing documented way
+            // (noexcept is not modelled), and this handler's catch has not begun
+            // its own exit path yet.
             auto* storage =
                 emit_catch_value_copy(*handler_record, type, exception);
+            current_landing_pad_ = catch_exit;
             parameter_destructor = ensure_member_destructor(handler_record);
             if (parameter_destructor) {
                 local_cleanups_.push_back(
@@ -4111,19 +4135,27 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
             if (!name.empty()) {
                 declare_local(name, {storage, type, frontend_type});
             }
-        } else if (parameter && !name.empty()) {
-            // The handler sees a reference to the thrown object; the exception
-            // object already holds the thrown value.
-            auto* storage = builder_.create_alloca(type, 0, "catch.variable");
-            auto* object = builder_.create(ir::Opcode::BitCast, type,
-                                           {exception}, "catch.object");
-            builder_.create_store(object, storage);
-            declare_local(name, {storage, type, frontend_type});
+        } else {
+            // The handler owns the catch from here: a new exception thrown by
+            // the body ends it in the exit pad, a rethrow of this handler's own
+            // exception leaves the catch open.
+            current_landing_pad_ = catch_exit;
+            if (parameter && !name.empty()) {
+                // The handler sees a reference to the thrown object; the
+                // exception object already holds the thrown value.
+                auto* storage = builder_.create_alloca(type, 0, "catch.variable");
+                auto* object = builder_.create(ir::Opcode::BitCast, type,
+                                               {exception}, "catch.object");
+                builder_.create_store(object, storage);
+                declare_local(name, {storage, type, frontend_type});
+            }
         }
         emit_statement(*clause->children.back());
         pop_scope();
-        // A handler that ends in a throw or rethrow leaves the catch state to
-        // the propagating exception; end_catch is not reached (ADR 0026).
+        // A handler that ends in a throw leaves the catch state to the
+        // propagating exception: a new exception ends this catch in the exit pad
+        // after the handler's destructors, and a rethrow of this handler's own
+        // exception continues outward without ending it.
         if (!builder_.insert_block()->terminated()) {
             if (parameter_destructor) {
                 // The copy is destroyed before __cxa_end_catch releases the
@@ -4138,9 +4170,11 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
             builder_.create_br(end);
         } else {
             // The handler body left the handler already: a return destroyed the
-            // copy through the exit path, and a throw through the cleanup pad.
+            // copy and ended the catch through the exit path, and a throw
+            // through the cleanup pads and the handler's exit pad.
             local_cleanups_.resize(cleanup_mark);
         }
+        catch_handlers_.pop_back();
         current_landing_pad_ = previous_pad;
         builder_.set_insert_point(next);
     }
