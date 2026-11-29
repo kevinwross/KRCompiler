@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-29T06:52:00-08:00 — follow-up host gate (Windows + Linux), family gate and ARM64
+Revision: d076faf (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1047/1047
+windows-msvc-release  PASS 1047/1047
+linux-gcc-debug       PASS 780/780
+linux-gcc-release     PASS krc_tests 380/380  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 780/780
+linux-sanitize        PASS 780/780
+family gate           PASS 20/20  (krcompiler debug+release 1047, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 4; Linux halves included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1047/1047, krc_tests 5,762 assertions, kr232 19/19, kr16 66 rows with 2 by-design skips, krdbg gate and fixture drift)
+not verified: cross-host byte-identical determinism (Windows vs BitWhiz)
+
+The follow-up gate covers catch-by-value and unnamed handlers, the exception object destruction at handler exit, the KR232 no-function compilation fix, the assembly trailing-newline fix and the cleanup-chain liveness fix. Windows and BitWhiz both register 1047 compiler rows; the Linux mirror registers 780 because it has no VM binaries, so the executed VM rows run on Windows and ARM64. The Linux release preset runs the unit binary directly. The one remaining handler-exit path (a handler leaving by throwing a different exception or by return skips __cxa_end_catch) is documented in ADR 0065 and pinned by the catch-forms fixture, not fixed.
+
+
 2026-11-29T00:59:00-08:00 — host gate (Windows + Linux) and family gate, M6
 Revision: 1e64dad (the gated tree, committed after the run)
 
