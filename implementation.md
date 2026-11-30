@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T09:50:00-08:00 — noexcept/assignment/goto/member-init gate plus gate-infrastructure batch (Windows + Linux), family gate and ARM64
+Revision: 9e89451 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1168/1168
+windows-msvc-release  PASS 1168/1168
+linux-gcc-debug       PASS 847/847
+linux-gcc-release     PASS krc_tests 445/445  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 847/847
+linux-sanitize        PASS 847/847
+family gate           PASS 20/20  (krcompiler debug+release 1168, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1167/1167 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,107 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: clean-snapshot rebuilds (next), external header roots outside --root-map, function-pointer noexcept targets that are genuinely dynamic, clean-snapshot executed rows beyond this batch
+
+This gate covers goal priorities 1, 2, 3, 5 and 6 (function-pointer noexcept enforcement with the documented dynamic rule, mandatory elision for member-initialiser prvalues, complete copy/move assignment with ADR 0070, label declarations, and goto-into-scope/handler rejection) plus priorities 10-13 (the shared-output-path ctest flake fix, verify-release in the release gate row, automatic ARM64 log entries, and the fail-closed push script, which pushed this very revision after re-running the family gate). The clean-HEAD release failure reported by the gate-infra agent was triaged as an environment artifact, not a compiler defect: the guest VM cannot read a filesystem root outside the session workspace, so a clean gate from an external worktree fails the test-compiler rows; with KRC_TEST_FS_ROOT inside the workspace all 15 pass. The clean-snapshot gate now follows.
+
+
 2026-11-30T07:35:00-08:00 — KR232 virtual-delete, lambda-pointer and dead-store fixes gate (Windows + Linux), family gate and ARM64
 Revision: 8f24ad9 (the gated compiler tree; this record commit follows it), with krdbg d410f41 for the regenerated fixtures and golden
 
