@@ -897,6 +897,20 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Copy versus move assignment and element-wise array assignment on KR232:
+        # 42 only if every selection and count holds.
+        add_test(NAME krc_run_move_assignment_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/move_assignment.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_move_assignment_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # An explicit member copy-initialiser copy-constructs the member through
         # the hidden-pointer boundary on KR232; 42 only if every count holds.
         add_test(NAME krc_run_member_copy_initializer_kr232
@@ -908,6 +922,20 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_copy_initializer.cpp
                     -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_copy_initializer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The same direct-construction principle on KR232: the elided member
+        # initialiser runs one constructor and no copy.
+        add_test(NAME krc_run_member_direct_initializer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_direct_initializer.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_direct_initializer_kr232
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
@@ -988,6 +1016,58 @@ if(TARGET krc)
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_noexcept_function_pointer_terminate_kr232 PROPERTIES
             DEPENDS krc_link_noexcept_function_pointer_terminate_kr232)
+
+        # A statically known `noexcept` target reached through a cast pointer
+        # terminates on KR232 too (ADR 0068 amendment).
+        add_test(NAME krc_link_function_pointer_noexcept_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_noexcept_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_noexcept_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_function_pointer_noexcept_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_noexcept_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_function_pointer_noexcept_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_function_pointer_noexcept_terminate_kr232)
+
+        # The documented not-enforced cases stay propagating on KR232: 42 only
+        # if all three exceptions were caught.
+        add_test(NAME krc_link_function_pointer_not_enforced_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_not_enforced.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_not_enforced_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_function_pointer_not_enforced_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_not_enforced_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_function_pointer_not_enforced_kr232 PROPERTIES
+            DEPENDS krc_link_function_pointer_not_enforced_kr232)
 
         # A goto out of a destructor scope or a catch handler runs those
         # cleanups on KR232 too; 42 only if every one happened.
@@ -2753,6 +2833,19 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_assignment_selection_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # Copy versus move assignment: the rvalue selects the out-of-line move
+    # assignment, the lvalue the copy assignment, and an array member assigns
+    # element-wise through the element's own operator.
+    add_test(NAME krc_link_move_assignment
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/move_assignment.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_assignment_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # An explicit member copy-initialiser calls the member's copy constructor
     # through the hidden-pointer record boundary.
     add_test(NAME krc_link_member_copy_initializer
@@ -2763,6 +2856,18 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_copy_initializer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A member-initialiser's prvalue constructs the member in place (C++17
+    # mandatory elision): one construction, no copy, no temporary to destroy.
+    add_test(NAME krc_link_member_direct_initializer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_direct_initializer.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_direct_initializer_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # ADR 0068 dated amendment: a destructor reached through its virtual slot
@@ -2785,6 +2890,29 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_function_pointer_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # ADR 0068's dated amendment: an indirect call whose pointer value is
+    # statically known carries the target's own exception specification. The
+    # cast call to a `noexcept` function terminates, while the documented limits
+    # (a dynamic target and a known non-noexcept target) keep propagating.
+    add_test(NAME krc_link_function_pointer_noexcept_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_noexcept_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_noexcept_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_function_pointer_not_enforced
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_not_enforced.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_not_enforced_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # The two indirect paths the noexcept amendment routes through, without an
@@ -2970,6 +3098,18 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/goto_cleanup_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A class-type declaration as the first statement after a label parses and
+    # runs; `case:` reaches the same statement parser.
+    add_test(NAME krc_link_label_declaration
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/label_declaration.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/label_declaration_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_switch
@@ -3398,6 +3538,25 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
         set_tests_properties(krc_run_noexcept_function_pointer_terminate PROPERTIES
             DEPENDS krc_link_noexcept_function_pointer_terminate)
 
+        # A statically known `noexcept` target terminates; the documented
+        # not-enforced cases are caught rather than terminated.
+        add_test(NAME krc_run_function_pointer_noexcept_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_noexcept_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_function_pointer_noexcept_terminate PROPERTIES
+            DEPENDS krc_link_function_pointer_noexcept_terminate)
+        add_test(NAME krc_run_function_pointer_not_enforced
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_not_enforced_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_function_pointer_not_enforced PROPERTIES
+            DEPENDS krc_link_function_pointer_not_enforced)
+
         # The plain indirect paths: a virtual delete runs the derived destructor
         # and a lambda called through its function pointer returns the body's
         # value. 42 only if both hold.
@@ -3429,6 +3588,16 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
         set_tests_properties(krc_run_copy_assignment_selection PROPERTIES
             DEPENDS krc_link_copy_assignment_selection)
 
+        # Copy versus move assignment selection and element-wise array assignment.
+        add_test(NAME krc_run_move_assignment
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/move_assignment_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_move_assignment PROPERTIES
+            DEPENDS krc_link_move_assignment)
+
         # The member copy-initialiser: one copy constructor, both destructors.
         add_test(NAME krc_run_member_copy_initializer
             COMMAND ${CMAKE_COMMAND}
@@ -3438,6 +3607,16 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_copy_initializer PROPERTIES
             DEPENDS krc_link_member_copy_initializer)
+
+        # The elided member-initialiser: one construction, zero copies.
+        add_test(NAME krc_run_member_direct_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_direct_initializer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_member_direct_initializer PROPERTIES
+            DEPENDS krc_link_member_direct_initializer)
 
         # ADR 0066 copy detection: 42 only if the caller copy, the nested copy,
         # the untouched source and the once-destroyed callee object all hold.
@@ -3460,6 +3639,16 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_goto_cleanup PROPERTIES
             DEPENDS krc_link_goto_cleanup)
+
+        # The labelled declaration parses, executes and keeps its value.
+        add_test(NAME krc_run_label_declaration
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/label_declaration_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_label_declaration PROPERTIES
+            DEPENDS krc_link_label_declaration)
 
         add_test(NAME krc_run_dynamic_cast_reference
             COMMAND ${CMAKE_COMMAND}
@@ -4727,7 +4916,10 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DKRLD=$<TARGET_FILE:krld>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_local.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_local_object_linked.kr32
+                # Not the C++ row's `static_local_object_linked.kr32`: both would
+                # remove and rewrite one file, so whichever link finished last
+                # decided what the other row had produced (audited 2026-11-30).
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_local_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_init
@@ -7469,6 +7661,33 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 "-DEXPECT=call to deleted assignment operator"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
+    # A user-declared move constructor deletes the implicit copy assignment
+    # operator, so `first = second` is rejected by code generation.
+    add_test(NAME krc_cxx_implicit_deleted_copy_assignment
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/implicit_deleted_copy_assignment.cpp
+                -DOBJECT=${KRC_TEST_OUTPUT_DIR}/implicit_deleted_copy_assignment.kro
+                "-DEXPECT=call to implicitly deleted assignment operator 'MoveOnly::operator='"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    # A `goto` that enters a scope it does not execute, or a catch handler it
+    # never begins, is rejected; the diagnostic names the label and the skipped
+    # object. The front end reports both, so these are syntax-only checks.
+    add_test(NAME krc_cxx_goto_into_scope
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_into_scope.cpp
+                "-DEXPECT=goto to label 'inside' enters the scope of 'guard' that the jump does not execute"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    add_test(NAME krc_cxx_goto_into_catch_handler
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_into_catch_handler.cpp
+                "-DEXPECT=goto to label 'handler' jumps into a catch handler"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
     add_test(NAME krc_cxx_private_member_access
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
@@ -8061,8 +8280,12 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DKRC_TARGET=kr16
                 -DKRC_ARGS=--emit-object
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arith.c
-                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism1.kro
-                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism2.kro
+                # Not the KR32 row's determinism1.kro/2.kro: the two are
+                # serialised today, but a row that relies on its neighbour's
+                # serialisation is one RUN_SERIAL edit away from the race the
+                # balanced-tree pair had (audited 2026-11-30).
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_kr16_object1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_kr16_object2.kro
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     add_test(NAME krc_determinism_kr16_link
@@ -8087,8 +8310,12 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DKRC=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier2/balanced-tree.cpp
                 -DKRC_ARGS=-O1
-                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree1.kro
-                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree2.kro
+                # The output stems are per-row: `krc_determinism_balanced_tree`
+                # below compiles the same fixture and would otherwise remove and
+                # write the same two files, so a parallel suite read the other
+                # row's object (2026-11-30).
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree_o1_1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree_o1_2.kro
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     add_test(NAME krc_determinism_virtual_o0
@@ -9716,20 +9943,23 @@ endif()
     add_test(NAME krc_list_names_beside_source
         COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
-            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing
+            # Each listing row owns its work directory: the compiler derives the
+            # listing's name inside the directory it runs in, so one shared
+            # directory would let a concurrent row remove or rewrite its output.
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing-names
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/globl_alias.s
             "-DARGS=-l;--target=kr32"
-            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing/globl_alias.lst
+            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing-names/globl_alias.lst
             "-DEXPECT_TEXT=; target kr32"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckListing.cmake)
 
     add_test(NAME krc_list_honours_explicit_name
         COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
-            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing-explicit
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/globl_alias.s
             "-DARGS=-l;named.lst;--target=kr32"
-            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing/named.lst
+            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing-explicit/named.lst
             "-DEXPECT_TEXT=entry:"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckListing.cmake)
 
@@ -9738,19 +9968,19 @@ endif()
     add_test(NAME krc_list_linked_image
         COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
-            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing-linked
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/globl_alias.s
             "-DARGS=image;--target=kr32;--entry=entry;-o;app.kr32;-l"
-            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing/app.kr32.lst
+            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing-linked/app.kr32.lst
             "-DEXPECT_TEXT=linked image, base"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckListing.cmake)
     add_test(NAME krc_list_takes_the_output_name
         COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
-            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/listing-output
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate.c
             "-DARGS=-c;-l;-o;prog.kr32;--target=kr32"
-            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing/prog.kr32.lst
+            -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing-output/prog.kr32.lst
             "-DEXPECT_TEXT=; target kr32"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckListing.cmake)
     add_test(NAME krc_image_output_contradiction

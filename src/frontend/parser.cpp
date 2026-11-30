@@ -1972,6 +1972,13 @@ std::unique_ptr<AstNode> Parser::parse_statement() {
     if ((check("_Static_assert") || (cxx_mode_ && check("static_assert")))) {
         return parse_static_assert();
     }
+    // In C++ a declaration is a statement ([stmt.pre]), so a declaration may
+    // follow a label, a `case` or a `default`: `label: T object;` used to be
+    // parsed as an expression statement, which read `T` as a value and then
+    // reported `expected ';' after expression statement` at the declarator.
+    if (cxx_mode_ && is_declaration_start()) {
+        return parse_declaration();
+    }
 
     const auto location = peek().location;
     auto expression = parse_expression();

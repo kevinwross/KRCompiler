@@ -3979,6 +3979,61 @@ ir::Function* CIRGen::ensure_runtime_function(std::string_view name, ir::TypePtr
     return function;
 }
 
+const ir::Function* CIRGen::known_callee(ir::Value* callee) const {
+    const ir::Value* value = callee;
+    // Follow the value as far as the IR proves it names one function: a run of
+    // bitcasts ends at a Function, and a load from a constant global whose
+    // initializer is one function address names that function. Anything else
+    // (a load from a mutable slot, a phi, a call result) is genuinely dynamic.
+    for (int depth = 0; value != nullptr && depth < 16; ++depth) {
+        if (value->kind == ir::ValueKind::Function) {
+            return static_cast<const ir::Function*>(value);
+        }
+        if (value->kind != ir::ValueKind::Instruction) {
+            return nullptr;
+        }
+        const auto* instruction = static_cast<const ir::Instruction*>(value);
+        if (instruction->opcode == ir::Opcode::BitCast &&
+            !instruction->operands.empty() &&
+            instruction->operands.front() != nullptr) {
+            value = instruction->operands.front();
+            continue;
+        }
+        if (instruction->opcode == ir::Opcode::Load) {
+            const ir::Value* pointer =
+                instruction->operands.empty() ? nullptr
+                                              : instruction->operands.front();
+            while (pointer != nullptr &&
+                   pointer->kind == ir::ValueKind::Instruction) {
+                const auto* cast = static_cast<const ir::Instruction*>(pointer);
+                if (cast->opcode != ir::Opcode::BitCast ||
+                    cast->operands.empty() || cast->operands.front() == nullptr) {
+                    break;
+                }
+                pointer = cast->operands.front();
+            }
+            if (pointer == nullptr || pointer->kind != ir::ValueKind::Global) {
+                return nullptr;
+            }
+            const auto* global = static_cast<const ir::GlobalVariable*>(pointer);
+            if (!global->constant || global->initializer == nullptr ||
+                global->initializer->kind !=
+                    ir::ValueKind::ConstantAddressArray) {
+                return nullptr;
+            }
+            const auto* words = static_cast<const ir::ConstantAddressArray*>(
+                global->initializer);
+            if (words->elements.size() != 1 || words->elements.front() == nullptr ||
+                words->elements.front()->kind != ir::ValueKind::Function) {
+                return nullptr;
+            }
+            return static_cast<const ir::Function*>(words->elements.front());
+        }
+        return nullptr;
+    }
+    return nullptr;
+}
+
 ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
                                                  std::vector<ir::Value*> arguments,
                                                  ir::TypePtr result_type,
@@ -4032,6 +4087,15 @@ ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
             callee && callee->kind == ir::ValueKind::Function
                 ? static_cast<const ir::Function*>(callee)
                 : noexcept_contract;
+        // A statically known callee value carries the target's own exception
+        // specification: `((Hook)target)()` and a load from a constant global
+        // naming one function are proven, while a genuinely dynamic target is
+        // not (terminating every indirect call would override the declared
+        // `noexcept(false)` of ordinary pointer targets).
+        if (contract == nullptr && callee != nullptr &&
+            callee->kind != ir::ValueKind::Function) {
+            contract = known_callee(callee);
+        }
         const bool non_throwing =
             (contract != nullptr && noexcept_functions_.count(contract) != 0) ||
             (contract != nullptr && unwinding_cleanup_ &&

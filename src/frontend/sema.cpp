@@ -32,6 +32,54 @@ bool is_declarator_kind(AstKind kind) {
            kind == AstKind::ArrayDeclarator || kind == AstKind::FunctionDeclarator;
 }
 
+// Whether two declarations name the same function type. `declare_ordinary`
+// keeps one symbol per name, so it needs this to tell a C++ overload (a
+// different signature, which is legal) from a redefinition (the same signature
+// defined twice). Deliberately structural: the types come from separate
+// declarators, so pointer identity is not enough.
+bool same_declared_type(const TypePtr& left, const TypePtr& right) {
+    if (left == right) {
+        return true;
+    }
+    if (!left || !right || left->kind != right->kind) {
+        return false;
+    }
+    if (left->is_unsigned != right->is_unsigned ||
+        left->is_const != right->is_const ||
+        left->is_volatile != right->is_volatile ||
+        left->is_reference != right->is_reference ||
+        left->is_rvalue_reference != right->is_rvalue_reference ||
+        left->variadic != right->variadic ||
+        left->array_has_count != right->array_has_count ||
+        left->array_count != right->array_count) {
+        return false;
+    }
+    if (left->kind == TypeKind::Record) {
+        return left->record && right->record &&
+               left->record->tag == right->record->tag;
+    }
+    if (left->kind == TypeKind::Enum) {
+        return left->enum_info && right->enum_info &&
+               left->enum_info->tag == right->enum_info->tag;
+    }
+    if (left->kind == TypeKind::Pointer || left->kind == TypeKind::Array) {
+        return same_declared_type(left->element, right->element);
+    }
+    if (left->kind == TypeKind::Function) {
+        if (left->parameters.size() != right->parameters.size() ||
+            !same_declared_type(left->return_type, right->return_type)) {
+            return false;
+        }
+        for (std::size_t index = 0; index < left->parameters.size(); ++index) {
+            if (!same_declared_type(left->parameters[index],
+                                    right->parameters[index])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::uint64_t round_up(std::uint64_t value, std::uint64_t alignment) {
     if (alignment <= 1) {
         return value;
@@ -258,7 +306,11 @@ TypePtr Sema::usual_arithmetic(TypePtr left, TypePtr right) const {
     }
 }
 
-void Sema::push_scope() { scopes_.emplace_back(); }
+void Sema::push_scope(bool catch_scope) {
+    scopes_.emplace_back();
+    scopes_.back().id = next_scope_id_++;
+    scopes_.back().catch_scope = catch_scope;
+}
 
 void Sema::pop_scope() {
     if (scopes_.size() > 1) {
@@ -299,6 +351,22 @@ bool Sema::declare_ordinary(Symbol symbol) {
         auto& previous = found->second;
         if (previous.kind == SymbolKind::Function && symbol.kind == SymbolKind::Function) {
             if (previous.defined && symbol.defined) {
+                // An out-of-line copy and move assignment operator are two
+                // overloads of one name, and IRGen keys them separately by
+                // operand value category. Only that pair is exempt here: a
+                // duplicate definition of any other function keeps its
+                // redefinition diagnostic.
+                const std::string_view assignment_suffix = "operator=";
+                const bool assignment_overload =
+                    symbol.name.size() >= assignment_suffix.size() &&
+                    symbol.name.compare(symbol.name.size() -
+                                            assignment_suffix.size(),
+                                        assignment_suffix.size(),
+                                        assignment_suffix) == 0 &&
+                    !same_declared_type(previous.type, symbol.type);
+                if (assignment_overload) {
+                    return true;
+                }
                 error(symbol.location, "redefinition of function '" + symbol.name + "'");
                 return false;
             }
@@ -327,7 +395,12 @@ bool Sema::declare_ordinary(Symbol symbol) {
         error(symbol.location, "redefinition of '" + symbol.name + "'");
         return false;
     }
-    ordinary.emplace(symbol.name, std::move(symbol));
+    const bool variable = symbol.kind == SymbolKind::Variable;
+    const auto declared_name = symbol.name;
+    ordinary.emplace(declared_name, std::move(symbol));
+    if (variable) {
+        scopes_.back().declared_variables.push_back(declared_name);
+    }
     return true;
 }
 
@@ -339,6 +412,75 @@ bool Sema::declare_tag(Symbol symbol) {
     }
     tags.emplace(symbol.name, std::move(symbol));
     return true;
+}
+
+Sema::JumpScope Sema::capture_jump_scope() const {
+    JumpScope state;
+    state.path.reserve(scopes_.size());
+    for (const auto& scope : scopes_) {
+        state.path.push_back(scope.id);
+        if (scope.catch_scope) {
+            state.catch_scopes.push_back(scope.id);
+        }
+        if (!scope.declared_variables.empty()) {
+            state.with_variables.push_back(scope.id);
+            state.variable_names.push_back(
+                {scope.id, scope.declared_variables.back()});
+        }
+    }
+    return state;
+}
+
+void Sema::finish_goto_diagnostics() {
+    // C permits jumping into a block (only a variably modified type's scope is
+    // restricted), and C scopes own no destructors for the transfer to skip.
+    // C++ forbids entering the scope of a variable, so only C++ is diagnosed.
+    if (cxx_mode_) {
+        for (const auto& pending : function_gotos_) {
+            const auto label = function_labels_.find(pending.label);
+            if (label == function_labels_.end()) {
+                // IRGen reports an undefined label, naming the target.
+                continue;
+            }
+            const auto& target = label->second.scope;
+            // A jump that leaves scopes is always modellable; only the scopes
+            // the label's chain adds to the jump's chain are entered by the
+            // transfer.
+            std::size_t common = 0;
+            while (common < pending.scope.path.size() &&
+                   common < target.path.size() &&
+                   pending.scope.path[common] == target.path[common]) {
+                ++common;
+            }
+            bool enters_catch = false;
+            const std::string* entered_name = nullptr;
+            for (std::size_t index = common; index < target.path.size(); ++index) {
+                const auto id = target.path[index];
+                if (std::find(target.catch_scopes.begin(),
+                              target.catch_scopes.end(),
+                              id) != target.catch_scopes.end()) {
+                    enters_catch = true;
+                }
+                for (const auto& entry : target.variable_names) {
+                    if (entry.first == id) {
+                        entered_name = &entry.second;
+                    }
+                }
+            }
+            if (enters_catch) {
+                error(pending.location,
+                      "goto to label '" + pending.label +
+                          "' jumps into a catch handler");
+            } else if (entered_name != nullptr) {
+                error(pending.location,
+                      "goto to label '" + pending.label +
+                          "' enters the scope of '" + *entered_name +
+                          "' that the jump does not execute");
+            }
+        }
+    }
+    function_labels_.clear();
+    function_gotos_.clear();
 }
 
 void Sema::error(const SourceLocation& location, std::string message) {
@@ -3164,6 +3306,13 @@ void Sema::analyze_function_body(const AstNode& definition, RecordInfo* record) 
     if (declarator == nullptr) {
         return;
     }
+    // Labels are function-scoped: a body starts a fresh label set, and an
+    // enclosing analysis (a lambda body, an instantiated clone) resumes with its
+    // own after this one's jumps have been checked.
+    auto saved_labels = std::move(function_labels_);
+    auto saved_gotos = std::move(function_gotos_);
+    function_labels_.clear();
+    function_gotos_.clear();
     push_scope();
     if (const auto* function = find_function_declarator(*declarator)) {
         analyze_parameters(*function);
@@ -3202,6 +3351,9 @@ void Sema::analyze_function_body(const AstNode& definition, RecordInfo* record) 
         analyze_compound(*definition.children[2]);
     }
     pop_scope();
+    finish_goto_diagnostics();
+    function_labels_ = std::move(saved_labels);
+    function_gotos_ = std::move(saved_gotos);
 }
 
 void Sema::analyze_parameters(const AstNode& function_declarator) {
@@ -3325,7 +3477,7 @@ void Sema::analyze_statement(const AstNode& statement) {
             if (!clause || clause->kind != AstKind::CatchClause) {
                 continue;
             }
-            push_scope();
+            push_scope(true);
             std::size_t body_index = 0;
             if (!clause->children.empty() && clause->children.front() &&
                 clause->children.front()->kind == AstKind::ParameterDeclaration) {
@@ -3419,7 +3571,14 @@ void Sema::analyze_statement(const AstNode& statement) {
         }
         break;
     case AstKind::DefaultStatement:
+        if (!statement.children.empty() && statement.children[0]) {
+            analyze_statement(*statement.children[0]);
+        }
+        break;
     case AstKind::LabelStatement:
+        // Record the label's lexical position so a jump that enters a scope it
+        // does not execute can be diagnosed when the function body finishes.
+        function_labels_[statement.text] = LabelScope{capture_jump_scope()};
         if (!statement.children.empty() && statement.children[0]) {
             analyze_statement(*statement.children[0]);
         }
@@ -3437,8 +3596,11 @@ void Sema::analyze_statement(const AstNode& statement) {
         break;
     case AstKind::BreakStatement:
     case AstKind::ContinueStatement:
-    case AstKind::GotoStatement:
     case AstKind::NullStatement:
+        break;
+    case AstKind::GotoStatement:
+        function_gotos_.push_back(
+            PendingGoto{statement.text, capture_jump_scope(), statement.location});
         break;
     default:
         break;
@@ -3757,9 +3919,16 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             declare_ordinary(Symbol{SymbolKind::Variable, capture->text,
                                     capture_type, capture->location, true, 0});
         }
+        auto saved_labels = std::move(function_labels_);
+        auto saved_gotos = std::move(function_gotos_);
+        function_labels_.clear();
+        function_gotos_.clear();
         if (expression.children.size() > 1 && expression.children[1]) {
             analyze_statement(*expression.children[1]);
         }
+        finish_goto_diagnostics();
+        function_labels_ = std::move(saved_labels);
+        function_gotos_ = std::move(saved_gotos);
         pop_scope();
         TypePtr return_type = int_type_;
         if (auto_return_type_) {

@@ -200,10 +200,89 @@ through `Base`'s virtual destructor slot and requires 134 on KR32;
 `noexcept_function_pointer_terminate.cpp` throws from a copy constructor inside a
 lambda body reached through its function pointer and requires 134 on KR32.
 `test_irgen.cpp` pins the `noexcept.pad` on a virtual `delete` and on the lambda
-function, and that the `noexcept(false)` opt-out still propagates. The two executed
-fixtures have no KR232 row: KR232's indirect paths are broken independently of this
-routing — a `delete` through a virtual destructor slot does not reach the derived
-destructor, and a lambda invoked through its function pointer traps at a null
-instruction — so a KR232 exit-134 assertion would test those defects, not this
-contract. The IRGen decision is target-independent and the IR check covers both
-targets.
+function, and that the `noexcept(false)` opt-out still propagates. At the time,
+the two executed fixtures had no KR232 row: KR232's indirect paths were broken
+independently of this routing — a `delete` through a virtual destructor slot did
+not reach the derived destructor, and a lambda invoked through its function
+pointer trapped at a null instruction — so a KR232 exit-134 assertion would have
+tested those defects, not this contract. Those KR232 defects were fixed in a
+later batch, and both fixtures now also run on KR232. The IRGen decision is
+target-independent and the IR check covers both targets.
+
+## Amendment: statically known indirect callees and synthesized bodies (2026-11-30)
+
+The first amendment closed the virtual-delete and lambda gaps and named two
+remaining limits. This one narrows them to what the compiler can prove.
+
+### An explicit `noexcept` is a contract
+
+The model up to here treated only destructors and copy or move constructors as
+non-throwing. A function declared `noexcept` (bare or `noexcept(true)`) is
+non-throwing too, and the standard requires an exception that escapes it to call
+`std::terminate` ([except.spec], [except.terminate]). IRGen now classifies such a
+function wherever its declarator is collected and routes a direct call to it into
+the enclosing function's `noexcept.pad`, exactly as it already did for the
+implicit rule. `noexcept(false)` remains the opt-out, and a parenthesised
+`noexcept(expr)` is still not evaluated.
+
+### An indirect call enforces the contract when the target is statically known
+
+`create_call_instruction` resolves an indirect callee whose IR value provably
+names one function and applies that function's own exception specification:
+
+- a bitcast of a function, which is the IR shape of a cast call like
+  `((Hook)target)()`;
+- a load from a constant global whose initializer is a single function address,
+  which is a constant pointer table naming one function.
+
+When the resolved function is classified non-throwing, the indirect call becomes
+an invoke into `noexcept.pad`; when it is not classified, the call stays plain.
+The rule is applied by the shared call builder, so every indirect call site
+(including the virtual-delete slot and the lambda body) sees it uniformly.
+
+### The dynamic-target rule: no terminate at the call site
+
+A call through a function pointer whose value is not proved is left as it was:
+the exception propagates. Terminating at every indirect call site was considered
+and rejected. An ordinary call through a function pointer to a `noexcept(false)`
+target may legally throw, so a blanket terminate pad would turn correct programs
+into exit 134. The safe rule is "enforce only what the compiler can prove;
+propagate otherwise". Not enforced, in addition to genuinely dynamic targets:
+
+- a target reached through a pointer the compiler does not track. The only
+  constant initializer shape for a function pointer today is the cast call; a
+  file-scope `void (*handler)() = f;` is lowered to a run-time store in
+  `__krc_init_globals`, so the load is not a constant and stays dynamic.
+- a call to a classified function whose specification is not in this
+  translation unit. The classifier reads an explicit `noexcept` from a
+  declarator; a function known only as an external symbol has no declarator
+  here and is not classified.
+- an explicit `noexcept` on an ordinary virtual function, reached through a
+  dynamically dispatched call: the callee value is dynamic there. The
+  virtual-delete rule is the exception, and it rests on the static type's
+  destructor as before.
+
+### Synthesized bodies own their pads
+
+The first amendment listed the synthesized member destructor, the global
+constructor and destructor wrappers, and `__krc_init_globals` /
+`__krc_destroy_globals` as emitting their destructor calls as plain calls because
+their generation did not take over the noexcept owner. Their bodies now go
+through a scoped hand-over: the synthesized function becomes the noexcept owner
+for the duration of its body, its `noexcept.pad` is emitted after its `ret`, and
+the enclosing function's state is restored. A throwing destructor or copy
+constructor inside one of those bodies therefore terminates in that body's pad
+instead of relying on the enclosing function's pad, which did not exist when the
+body was built during another function's lowering. The hand-over is per
+function and does not change the enclosing body's routing.
+
+### Evidence
+
+`function_pointer_noexcept_terminate.cpp` casts a `noexcept` function to a
+function-pointer type, calls the pointer, and requires 134 on KR32 and KR232;
+`function_pointer_not_enforced.cpp` requires 42 by catching the exception from
+three calls that must not terminate — a dynamic target and a statically known
+target that is not declared `noexcept`, both of which would be over-terminated by
+a blanket pad. `test_irgen.cpp` pins the terminate pad on a statically known
+indirect call, its absence for the two not-enforced shapes, the pad on a direct
+call to an explicitly `noexcept` function, and the member destructor's own pad.

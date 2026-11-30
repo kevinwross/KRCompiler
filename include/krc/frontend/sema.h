@@ -6,6 +6,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "krc/frontend/ast.h"
@@ -177,9 +178,40 @@ private:
     struct Scope {
         std::unordered_map<std::string, Symbol> ordinary;
         std::unordered_map<std::string, Symbol> tags;
+        // Lexical identity and the variables declared in this scope so far, for
+        // the goto-transfer analysis below. `declared_variables` keeps
+        // declaration order so a diagnostic names an object deterministically
+        // (the symbol map is unordered).
+        std::uint64_t id = 0;
+        bool catch_scope = false;
+        std::vector<std::string> declared_variables;
     };
 
-    void push_scope();
+    // The lexical state at a `goto` or a label: the chain of scopes, the scopes
+    // that already hold a declared variable, and the catch handlers among them.
+    // A jump into a scope in the label's chain that the jump's chain does not
+    // share enters a scope it never executes; the label records the scope and
+    // the variable so the diagnostic can name them.
+    struct JumpScope {
+        std::vector<std::uint64_t> path;
+        std::vector<std::uint64_t> with_variables;
+        std::vector<std::uint64_t> catch_scopes;
+        // The name of the last variable declared in each scope that has one, in
+        // path order.
+        std::vector<std::pair<std::uint64_t, std::string>> variable_names;
+    };
+    struct LabelScope {
+        JumpScope scope;
+    };
+    struct PendingGoto {
+        std::string label;
+        JumpScope scope;
+        SourceLocation location;
+    };
+    [[nodiscard]] JumpScope capture_jump_scope() const;
+    void finish_goto_diagnostics();
+
+    void push_scope(bool catch_scope = false);
     void pop_scope();
     [[nodiscard]] bool at_global_scope() const;
     [[nodiscard]] Symbol* lookup_ordinary(std::string_view name);
@@ -392,6 +424,12 @@ private:
 
     std::vector<Scope> scopes_;
     std::vector<std::weak_ptr<RecordInfo>> record_infos_;
+    // Function-scoped label bookkeeping for the goto-transfer analysis. Both are
+    // cleared when a function body finishes, and saved and restored around a
+    // lambda body, which is its own function for label resolution.
+    std::unordered_map<std::string, LabelScope> function_labels_;
+    std::vector<PendingGoto> function_gotos_;
+    std::uint64_t next_scope_id_ = 1;
     std::string current_function_name_;
     // The class named by an out-of-line member definition (`S::get`), null in a
     // free function. It gives the body class scope and `this`, and lets the

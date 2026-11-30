@@ -2309,7 +2309,9 @@ int main() {
     CHECK(generated.verifier_error.empty());
     // The out-of-line definition used to be invisible to the assignment path,
     // which copied the record field by field instead of calling the operator.
-    CHECK(call_to(*generated.module, "S_op_eq") != nullptr);
+    // The symbol carries the operand's value category, so a copy and a move
+    // assignment are two functions rather than one redefined name.
+    CHECK(call_to(*generated.module, "S_op_eq_lvalue") != nullptr);
 }
 
 TEST_CASE("The implicit assignment recurses into a member's assignment operator") {
@@ -2416,6 +2418,228 @@ int main() {
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
     CHECK(out.str().find("argument.copy") == std::string::npos);
+}
+
+TEST_CASE("A member-initialiser's prvalue constructs the member in place") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner(int start) : value(start) {}
+    Inner(const Inner& other) : value(other.value) {}
+};
+struct Outer {
+    Inner inner;
+    Outer() : inner(Inner(5)) {}
+};
+int main() {
+    Outer outer;
+    return outer.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // C++17 elides the prvalue into the member: the one-argument constructor is
+    // called with the member's address, and the copy constructor never runs.
+    CHECK(call_to(*generated.module, "Inner_ctor_1_value") != nullptr);
+    CHECK(invoke_to(*generated.module, "Inner_ctor_1_lvalue") == nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("temporary.record") == std::string::npos);
+    CHECK(text.find("call.temp") == std::string::npos);
+}
+
+TEST_CASE("An out-of-line move assignment is selected for an rvalue") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S& operator=(const S& other);
+    S& operator=(S&& other);
+};
+S& S::operator=(const S& other) { value = other.value + 1; return *this; }
+S& S::operator=(S&& other) { value = other.value + 2; return *this; }
+int main() {
+    S first;
+    S second;
+    first = std::move(second);
+    return first.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The copy and the move assignment are two overloads with their own
+    // symbols, and the rvalue selects the move one.
+    CHECK(call_to(*generated.module, "S_op_eq_rvalue") != nullptr);
+    CHECK(call_to(*generated.module, "S_op_eq_lvalue") == nullptr);
+}
+
+TEST_CASE("A user-declared move constructor deletes the implicit copy assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct MoveOnly {
+    int value;
+    MoveOnly() : value(0) {}
+    MoveOnly(MoveOnly&& other) : value(other.value) {}
+};
+int main() {
+    MoveOnly first;
+    MoveOnly second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // [class.copy.assign]: a move constructor suppresses the implicit copy
+    // assignment, so the assignment is ill-formed rather than a field copy.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("An array member's implicit assignment calls each element's assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct Element {
+    int value;
+    Element& operator=(const Element& other) {
+        value = other.value + 1;
+        return *this;
+    }
+};
+struct Boxed {
+    Element items[2];
+};
+int main() {
+    Boxed first;
+    Boxed second;
+    first = second;
+    return first.items[0].value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::size_t element_calls = 0;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (instruction &&
+                    (instruction->opcode == krc::ir::Opcode::Call ||
+                     instruction->opcode == krc::ir::Opcode::Invoke) &&
+                    !instruction->operands.empty() &&
+                    instruction->operands.front()) {
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == "Element_op_eq_lvalue") {
+                        ++element_calls;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(element_calls == 2);
+}
+
+TEST_CASE("A synthesized member destructor owns a noexcept pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner { ~Inner() {} };
+struct Outer { Inner inner; };
+int main() {
+    Outer outer;
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The member destructor is synthesized while main is being lowered, but it
+    // is a destructor: its own destructor calls terminate in its own pad rather
+    // than unwinding into whatever function happened to be current (ADR 0068
+    // amendment).
+    const auto* pad =
+        block_named(*generated.module, "__krc_member_dtor_Outer", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+}
+
+TEST_CASE("An indirect call to a statically known noexcept function terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuse() noexcept {
+    Error error;
+    error.code = 1;
+    throw error;
+}
+typedef void (*Hook)();
+int main() {
+    try {
+        ((Hook)refuse)();
+    } catch (...) {
+        return 1;
+    }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The callee value is a bitcast of one function, and that function is
+    // declared noexcept, so the indirect call is an invoke into the terminate
+    // pad (ADR 0068 dated amendment).
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("invoke void %function.ptr()") != std::string::npos);
+}
+
+TEST_CASE("An indirect call whose target is not statically known is not terminated") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuses() noexcept { Error error; error.code = 1; throw error; }
+void accepts() { Error error; error.code = 2; throw error; }
+typedef void (*Hook)();
+Hook pick(Hook first, Hook second, int which) { return which ? first : second; }
+int main() {
+    Hook dynamic = pick(refuses, accepts, 1);
+    try { dynamic(); } catch (Error& error) { return error.code; }
+    Hook stored = accepts;
+    try { stored(); } catch (Error& error) { return error.code; }
+    try { ((Hook)accepts)(); } catch (Error& error) { return error.code; }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Neither a dynamic target nor a statically known target that is not
+    // declared noexcept may terminate: terminating every indirect call would
+    // override the target's declared `noexcept(false)`.
+    CHECK(block_named(*generated.module, "main", "noexcept.pad") == nullptr);
+}
+
+TEST_CASE("A direct call to an explicitly noexcept function terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuse() noexcept { Error error; error.code = 1; throw error; }
+int main() {
+    try { refuse(); } catch (...) { return 1; }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // An explicit noexcept specification is a contract wherever the call is
+    // written; the direct call is an invoke into the terminate pad.
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
 }
 
 TEST_CASE("A virtual destructor call through its slot invokes the terminate pad") {

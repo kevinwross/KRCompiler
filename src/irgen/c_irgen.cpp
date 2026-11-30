@@ -15,6 +15,26 @@
 
 namespace krc::irgen {
 
+namespace {
+
+// The name a goto diagnostic uses for the scope a jump fails to enter. The
+// recorded name is the destructor's debug spelling (`S::~S`), which is the
+// class the skipped object belongs to; the fallback keeps a synthesized helper
+// from producing an empty scope name.
+std::string skipped_scope_name(const std::string& recorded) {
+    if (recorded.empty()) {
+        return "a nested scope";
+    }
+    return "'" + recorded + "'";
+}
+
+// The spelling of a classified destructor, for the same diagnostic.
+std::string destructor_scope_name(const ir::Function& destructor) {
+    return destructor.debug_name.empty() ? destructor.name : destructor.debug_name;
+}
+
+}  // namespace
+
 void CIRGen::generate_function(const frontend::AstNode& definition,
                                ir::Function* method_function) {
     if (definition.children.size() < 3) {
@@ -362,6 +382,86 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                 argument_list ? argument_list->children : empty_arguments;
             if (address.type->kind == ir::TypeKind::Struct) {
                 const auto record = ir_records_.find(address.type);
+                // C++17 guarantees the elision of a member-initialiser's prvalue:
+                // `outer() : inner(Inner(5))` initialises `inner` directly with
+                // `Inner(5)`'s constructor, so no temporary is materialised and no
+                // copy or move constructor runs. The argument list of the prvalue's
+                // own constructor is lowered against the member's address, exactly
+                // as a local `Inner inner(5)` declaration constructs in place.
+                if (record != ir_records_.end() && record->second &&
+                    argument_nodes.size() == 1 && argument_nodes.front() &&
+                    argument_nodes.front()->kind ==
+                        frontend::AstKind::CallExpression) {
+                    const auto& construction = *argument_nodes.front();
+                    const frontend::AstNode* construction_arguments = nullptr;
+                    if (construction.children.size() > 1 &&
+                        construction.children.front() &&
+                        construction.children.front()->kind ==
+                            frontend::AstKind::Identifier &&
+                        construction.children[1] &&
+                        construction.children[1]->kind ==
+                            frontend::AstKind::ExpressionStatement) {
+                        const auto constructed = sema_.type_of_name(
+                            *construction.children.front());
+                        if (constructed &&
+                            constructed->kind == frontend::TypeKind::Record &&
+                            constructed->record.get() == record->second) {
+                            construction_arguments =
+                                construction.children[1].get();
+                        }
+                    }
+                    if (construction_arguments) {
+                        const auto& inner_arguments =
+                            construction_arguments->children;
+                        ir::Function* constructor = select_constructor(
+                            record->second->tag, inner_arguments.size(), 0);
+                        // The same empty-record guard the prvalue path uses: a
+                        // declaration-only constructor on a member-less class has
+                        // no body to call (ADR 0032).
+                        if (constructor && constructor->declaration &&
+                            record->second->members.empty()) {
+                            constructor = nullptr;
+                        }
+                        if (constructor) {
+                            std::vector<ir::Value*> arguments{address.value};
+                            bool complete = true;
+                            for (std::size_t index = 0;
+                                 index < inner_arguments.size(); ++index) {
+                                if (!inner_arguments[index]) {
+                                    continue;
+                                }
+                                auto argument = emit_by_value_argument(
+                                    *inner_arguments[index],
+                                    frontend_parameter_type(constructor, index),
+                                    index + 1 < constructor->type->parameters.size()
+                                        ? constructor->type->parameters[index + 1]
+                                        : nullptr);
+                                if (!argument.value) {
+                                    complete = false;
+                                    break;
+                                }
+                                if (index + 1 < constructor->type->parameters.size()) {
+                                    argument.value = promote(
+                                        argument.value, argument.type,
+                                        constructor->type->parameters[index + 1]);
+                                }
+                                arguments.push_back(argument.value);
+                            }
+                            if (complete) {
+                                create_call_instruction(constructor,
+                                                        std::move(arguments), nullptr,
+                                                        "member.ctor");
+                                continue;
+                            }
+                        } else if (inner_arguments.empty()) {
+                            // A class with no declared constructor is still
+                            // constructible; zero-initialising it is what the
+                            // prvalue would have produced, without a temporary.
+                            emit_zero_initializer(address.value, address.type);
+                            continue;
+                        }
+                    }
+                }
                 // `member(expression)` where the expression names an object of
                 // the member's own record type copy- or move-initialises the
                 // member from that object; it is not a one-argument converting
@@ -1099,6 +1199,21 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         if (known != label_states_.end() && known->second.emitted) {
             // A backward jump knows where the label stands: run the destructors
             // and end the catches of every scope it leaves, then branch.
+            // A jump that would land inside a scope it never entered cannot be
+            // modelled here: the label's cleanups and catch handlers are not
+            // live at the jump, so their objects were never constructed and
+            // their catches were never begun. Diagnose it rather than emit a
+            // transfer that leaves unconstructed objects to be destroyed.
+            if (known->second.mark > local_cleanups_.size()) {
+                error(statement.location,
+                      "goto to label '" + statement.text + "' enters the scope of " +
+                          skipped_scope_name(known->second.scope_name) +
+                          " that the jump does not execute");
+            } else if (known->second.handler_depth > catch_handlers_.size()) {
+                error(statement.location,
+                      "goto to label '" + statement.text +
+                          "' jumps into a catch handler");
+            }
             emit_exit_cleanups(local_cleanups_, known->second.mark,
                                catch_handlers_, known->second.handler_depth);
             emit_branch(target);
@@ -1112,6 +1227,7 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         pending.handlers = catch_handlers_;
         pending.mark = local_cleanups_.size();
         pending.landing_pad = current_landing_pad_;
+        pending.location = statement.location;
         auto* cleanup_block = pending.cleanup;
         pending_gotos_[target].push_back(std::move(pending));
         emit_branch(cleanup_block);
@@ -1136,11 +1252,35 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         state.emitted = true;
         state.mark = local_cleanups_.size();
         state.handler_depth = catch_handlers_.size();
+        // The innermost object in scope at the label names the scope a jump
+        // that skipped it would enter. It is recorded here because the entries
+        // are popped when the enclosing scope ends.
+        state.scope_name.clear();
+        if (!local_cleanups_.empty() &&
+            local_cleanups_.back().destructor != nullptr) {
+            state.scope_name =
+                destructor_scope_name(*local_cleanups_.back().destructor);
+        }
         const auto pending = pending_gotos_.find(target);
         if (pending != pending_gotos_.end()) {
             const auto jumps = std::move(pending->second);
             pending_gotos_.erase(pending);
             for (const auto& jump : jumps) {
+                // A forward jump that does not carry the label's live cleanups
+                // enters a scope whose objects it never constructed; a forward
+                // jump into the label's catch handler never began that catch.
+                // Both transfers are diagnosed rather than emitted.
+                if (state.mark > jump.mark) {
+                    error(jump.location,
+                          "goto to label '" + statement.text +
+                              "' enters the scope of " +
+                              skipped_scope_name(state.scope_name) +
+                              " that the jump does not execute");
+                } else if (state.handler_depth > jump.handlers.size()) {
+                    error(jump.location,
+                          "goto to label '" + statement.text +
+                              "' jumps into a catch handler");
+                }
                 auto* previous_block = builder_.insert_block();
                 const auto previous_pad = current_landing_pad_;
                 builder_.set_insert_point(jump.cleanup);
@@ -1323,18 +1463,29 @@ void CIRGen::emit_copy_assign(ir::Value* destination, ir::Value* source,
                 by_value_deleted ||
                 (reference_mode == 2 ? (move_deleted || (!move_declared && copy_deleted))
                                      : copy_deleted);
-            // A user-declared move assignment makes the implicit copy
-            // assignment deleted ([class.copy.assign]). The rule is only
-            // diagnosed when it is itself deleted or when the class's
-            // assignment operators were collected, so a class defined inside a
-            // function keeps its previous lowering rather than gaining a
-            // misleading diagnostic.
+            // A user-declared move assignment or move constructor makes the
+            // implicit copy assignment deleted ([class.copy.assign]). A declared
+            // move assignment is selected for an rvalue before this point, so
+            // reaching here with one means the assignment is ill-formed too. The
+            // move-assignment half is only diagnosed when the class's assignment
+            // operators were collected, so a class defined inside a function
+            // keeps its previous lowering rather than gaining a misleading
+            // diagnostic; the move-constructor half is front-end knowledge and
+            // needs no such guard.
             const bool implicitly_deleted =
-                reference_mode != 2 && move_declared && !copy_declared &&
-                (move_deleted ||
-                 class_assignments_.find(record->tag) != class_assignments_.end());
-            if (deleted || implicitly_deleted) {
+                !copy_declared && !by_value_deleted &&
+                (record_declares_move_constructor(*record) ||
+                 (move_declared &&
+                  (move_deleted ||
+                   class_assignments_.find(record->tag) !=
+                       class_assignments_.end())));
+            if (deleted) {
                 error(location, "call to deleted assignment operator '" +
+                                    record->tag + "::operator='");
+                return;
+            }
+            if (implicitly_deleted) {
+                error(location, "call to implicitly deleted assignment operator '" +
                                     record->tag + "::operator='");
                 return;
             }
@@ -2048,6 +2199,38 @@ void CIRGen::emit_noexcept_pad() {
     noexcept_pad_ = nullptr;
 }
 
+void CIRGen::begin_synthesized_body(ir::Function* function) {
+    noexcept_body_stack_.push_back({noexcept_pad_function_, noexcept_pad_,
+                                    current_landing_pad_, unwinding_cleanup_});
+    noexcept_pad_function_ = function;
+    noexcept_pad_ = nullptr;
+    // The synthesized body has no enclosing cleanup pad of its own: a call in it
+    // that is not routed to its noexcept pad must stay a plain call. Inheriting
+    // the enclosing function's pad would target a block of another function.
+    current_landing_pad_ = nullptr;
+    // The synthesized body is not itself being emitted from inside an unwinding
+    // cleanup sequence: its own calls decide their contract, not the enclosing
+    // function's position.
+    unwinding_cleanup_ = false;
+}
+
+void CIRGen::end_synthesized_body() {
+    // The body is complete and `current_function_` still names it, so the pad is
+    // created and terminated before the enclosing function's context returns.
+    emit_noexcept_pad();
+    if (!noexcept_body_stack_.empty()) {
+        const auto state = noexcept_body_stack_.back();
+        noexcept_body_stack_.pop_back();
+        noexcept_pad_function_ = state.function;
+        noexcept_pad_ = state.pad;
+        current_landing_pad_ = state.landing_pad;
+        unwinding_cleanup_ = state.unwinding_cleanup;
+    } else {
+        noexcept_pad_function_ = nullptr;
+        noexcept_pad_ = nullptr;
+    }
+}
+
 void CIRGen::note_exception_specification(ir::Function* function,
                                           std::string_view declared_name,
                                           const frontend::RecordInfo* record,
@@ -2066,7 +2249,14 @@ void CIRGen::note_exception_specification(ir::Function* function,
                        parameter->element->kind == frontend::TypeKind::Record &&
                        parameter->element->record.get() == record;
     }
-    if (!destructor && !copy_or_move) {
+    // An explicit non-throwing specification is a contract of its own: any
+    // function declared `noexcept` terminates when an exception escapes it, so a
+    // statically resolvable indirect call to it can enforce the same rule a
+    // direct call does. `noexcept(false)` is not a non-throwing specification.
+    const bool explicitly_noexcept =
+        declarator != nullptr && declarator_declares_noexcept(*declarator) &&
+        !declarator_declares_noexcept_false(*declarator);
+    if (!destructor && !copy_or_move && !explicitly_noexcept) {
         return;
     }
     if (destructor) {

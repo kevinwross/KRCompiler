@@ -253,6 +253,7 @@ ir::Function* CIRGen::ensure_default_constructor(
     current_class_ = record;
     in_destructor_ = false;
     in_constructor_ = true;
+    begin_synthesized_body(function);
     auto* entry = function->add_block("entry");
     builder_.reset_value_names();
     builder_.set_insert_point(entry);
@@ -344,6 +345,7 @@ ir::Function* CIRGen::ensure_default_constructor(
         emit_vtable_init(self, type);
     }
     builder_.create_ret(nullptr);
+    end_synthesized_body();
     current_function_ = previous_function;
     current_class_ = previous_class;
     in_destructor_ = previous_destructor;
@@ -461,6 +463,7 @@ ir::Function* CIRGen::ensure_member_destructor(
     scopes_.clear();
     current_function_ = function;
     current_class_ = nullptr;
+    begin_synthesized_body(function);
     auto* entry = function->add_block("entry");
     builder_.reset_value_names();
     builder_.set_insert_point(entry);
@@ -550,6 +553,7 @@ ir::Function* CIRGen::ensure_member_destructor(
                              "base.dtor");
     }
     builder_.create_ret(nullptr);
+    end_synthesized_body();
     scopes_ = std::move(previous_scopes);
     current_function_ = previous_function;
     current_class_ = previous_class;
@@ -597,6 +601,7 @@ void CIRGen::generate_global_constructors() {
             scopes_.clear();
             current_function_ = function;
             current_class_ = nullptr;
+            begin_synthesized_body(function);
             auto* entry = function->add_block("entry");
             builder_.reset_value_names();
             builder_.set_insert_point(entry);
@@ -712,6 +717,7 @@ void CIRGen::generate_global_constructors() {
                                      "global.member.ctor");
             }
             builder_.create_ret(nullptr);
+            end_synthesized_body();
             scopes_ = std::move(previous_scopes);
             current_function_ = previous_function;
             current_class_ = previous_class;
@@ -732,6 +738,7 @@ void CIRGen::generate_global_constructors() {
         scopes_.clear();
         current_function_ = function;
         current_class_ = nullptr;
+        begin_synthesized_body(function);
         auto* entry = function->add_block("entry");
         builder_.reset_value_names();
         builder_.set_insert_point(entry);
@@ -762,6 +769,7 @@ void CIRGen::generate_global_constructors() {
         create_call_instruction(constructor, std::move(arguments), nullptr,
                              "global.ctor");
         builder_.create_ret(nullptr);
+        end_synthesized_body();
         scopes_ = std::move(previous_scopes);
         current_function_ = previous_function;
         current_class_ = previous_class;
@@ -851,6 +859,7 @@ void CIRGen::generate_global_constructors() {
         scopes_.clear();
         current_function_ = function;
         current_class_ = nullptr;
+        begin_synthesized_body(function);
         auto* entry = function->add_block("entry");
         builder_.reset_value_names();
         builder_.set_insert_point(entry);
@@ -992,6 +1001,7 @@ void CIRGen::generate_global_constructors() {
                                  "global.base.dtor");
         }
         builder_.create_ret(nullptr);
+        end_synthesized_body();
         scopes_ = std::move(previous_scopes);
         current_function_ = previous_function;
         current_class_ = previous_class;
@@ -1030,6 +1040,7 @@ void CIRGen::generate_global_constructors() {
         scopes_.clear();
         current_function_ = function;
         current_class_ = nullptr;
+        begin_synthesized_body(function);
         auto* entry = function->add_block("entry");
         builder_.reset_value_names();
         builder_.set_insert_point(entry);
@@ -1042,6 +1053,7 @@ void CIRGen::generate_global_constructors() {
         }
         create_call_instruction(destructor, {self}, nullptr, "static.dtor");
         builder_.create_ret(nullptr);
+        end_synthesized_body();
         scopes_ = std::move(previous_scopes);
         current_function_ = previous_function;
         current_class_ = previous_class;
@@ -1058,6 +1070,7 @@ void CIRGen::generate_global_constructors() {
     scopes_.clear();
     current_function_ = init_function;
     current_class_ = nullptr;
+    begin_synthesized_body(init_function);
     auto* entry = init_function->add_block("entry");
     builder_.reset_value_names();
     builder_.set_insert_point(entry);
@@ -1114,6 +1127,7 @@ void CIRGen::generate_global_constructors() {
             info.global);
     }
     builder_.create_ret(nullptr);
+    end_synthesized_body();
     scopes_ = std::move(previous_scopes);
     current_function_ = previous_function;
     current_class_ = previous_class;
@@ -1131,6 +1145,7 @@ void CIRGen::generate_global_constructors() {
         scopes_.clear();
         current_function_ = destroy_function;
         current_class_ = nullptr;
+        begin_synthesized_body(destroy_function);
         auto* destroy_entry = destroy_function->add_block("entry");
         builder_.reset_value_names();
         builder_.set_insert_point(destroy_entry);
@@ -1140,6 +1155,7 @@ void CIRGen::generate_global_constructors() {
             create_call_instruction(*destructor, {}, nullptr, "destroy.global");
         }
         builder_.create_ret(nullptr);
+        end_synthesized_body();
         scopes_ = std::move(previous_destroy_scopes);
         current_function_ = previous_destroy_function;
         current_class_ = previous_destroy_class;
@@ -1694,12 +1710,17 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
     const auto parameter_count = frontend_type->parameters.size();
     const bool is_incdec = method_name == "operator++" ||
                            method_name == "operator--";
+    const std::string assignment_kind = reference_kind_of(
+        frontend_type->parameters.empty() ? nullptr
+                                          : frontend_type->parameters.front());
     const auto method_key =
         is_constructor
             ? method_name + "#" + std::to_string(parameter_count) + "#value"
-            : is_incdec
-                  ? method_name + "#" + std::to_string(parameter_count)
-                  : method_name;
+            : is_assignment
+                  ? method_name + "#" + assignment_kind
+                  : is_incdec
+                        ? method_name + "#" + std::to_string(parameter_count)
+                        : method_name;
     auto& method_map = class_methods_[record_name];
     const auto existing = method_map.find(method_key);
     const bool reused_declaration =
@@ -1716,7 +1737,9 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
         const std::string mangled =
             is_constructor
                 ? record_name + "_ctor_" + std::to_string(parameter_count) + "_value"
-                : mangle_method(record_name, method_name);
+                : is_assignment
+                      ? record_name + "_op_eq_" + assignment_kind
+                      : mangle_method(record_name, method_name);
         function = module_->add_function(mangled, ir_type, ir::Linkage::Weak, false);
         function->debug_name =
             is_constructor ? record_name + "::" + class_name
@@ -1834,11 +1857,21 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                     declared_type && declared_type->kind == frontend::TypeKind::Function
                         ? declared_type->parameters.size()
                         : 0;
+                // The value category is part of an assignment operator's identity:
+                // a copy and a move assignment are two overloads, not one name.
+                const std::string declared_assignment_kind = reference_kind_of(
+                    declared_type &&
+                            declared_type->kind == frontend::TypeKind::Function &&
+                            !declared_type->parameters.empty()
+                        ? declared_type->parameters.front()
+                        : nullptr);
                 const std::string declared_key =
                     is_constructor
                         ? declared_name + "#" +
                               std::to_string(declared_parameters) + "#value"
-                        : declared_name;
+                        : declared_name == "operator="
+                              ? declared_name + "#" + declared_assignment_kind
+                              : declared_name;
                 const bool defaulted_or_deleted =
                     std::find(member->labels.begin(), member->labels.end(),
                               "defaulted") != member->labels.end() ||
@@ -1863,7 +1896,10 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                             is_constructor
                                 ? record->tag + "_ctor_" +
                                       std::to_string(declared_parameters) + "_value"
-                                : mangle_method(record->tag, declared_name);
+                                : declared_name == "operator="
+                                      ? record->tag + "_op_eq_" +
+                                            declared_assignment_kind
+                                      : mangle_method(record->tag, declared_name);
                         auto* declaration = module_->add_function(
                             mangled, ir_type, ir::Linkage::External, true);
                         declaration->debug_name = record->tag + "::" + declared_name;
@@ -2412,6 +2448,20 @@ bool CIRGen::record_declares_reference_assignment(
         });
 }
 
+bool CIRGen::record_declares_move_constructor(
+    const frontend::RecordInfo& record) const {
+    return std::any_of(
+        record.methods.begin(), record.methods.end(),
+        [&record](const frontend::RecordMethod& method) {
+            return method.name == record.tag && method.type &&
+                   method.type->kind == frontend::TypeKind::Function &&
+                   method.type->parameters.size() == 1 &&
+                   method.type->parameters.front() &&
+                   method.type->parameters.front()->is_reference &&
+                   method.type->parameters.front()->is_rvalue_reference;
+        });
+}
+
 void CIRGen::collect_function(const frontend::AstNode& specifiers,
                               const frontend::AstNode& declarator, bool definition,
                               const frontend::AstNode* body) {
@@ -2465,6 +2515,10 @@ void CIRGen::collect_function(const frontend::AstNode& specifiers,
     record_defaults(function, declarator);
     function_ast_types_[function] = frontend_type;
     function_source_names_[function] = name;
+    // A free function's explicit `noexcept` is a contract an indirect call can
+    // enforce when the pointer value is statically known (ADR 0068 amendment).
+    note_exception_specification(function, name, nullptr, frontend_type,
+                                 &declarator);
     if (function_declarator) {
         for (std::size_t index = 1; index < function_declarator->children.size(); ++index) {
             const auto* parameter = function_declarator->children[index].get();

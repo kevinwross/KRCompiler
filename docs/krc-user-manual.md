@@ -648,11 +648,28 @@ non-type template parameters. [release-notes.md](release-notes.md) lists what th
 release leaves out; [cxx-front-end-gaps.md](cxx-front-end-gaps.md) records the
 rejected constructs with reproducers.
 
+Assignment follows the copy/move rules the language requires. A class's declared
+copy assignment operator runs for an lvalue operand and its declared move
+assignment operator for an rvalue; both may be defined in the class body or out of
+line, and the two are distinct overloads. A class that declares no assignment
+operator gets an implicit member-wise one, which assigns bases, members and array
+elements through each subobject's own assignment operator. A user-declared move
+constructor or move assignment operator deletes the implicit copy assignment, so
+an assignment that would use it is rejected with `call to implicitly deleted
+assignment operator`. A member initialiser's prvalue, such as
+`Outer() : inner(Inner(5))`, initialises the member in place: the inner
+constructor runs once and no copy or move constructor runs.
+
 Known limits:
 
 - `throw` of a scalar is rejected; throw a class type.
 - A `new` expression with a runtime bound is rejected; the bound must be a
   constant.
+- A `goto` that leaves a scope is supported and runs that scope's cleanups. A
+  `goto` into a scope it does not execute — the scope of a variable declared
+  before the label — or into a `catch` handler is rejected with a diagnostic
+  naming the label, because the transfer would skip the object's construction or
+  the catch's start.
 - Zero-argument functional casts such as `T()` are rejected; use `T x = 0;` for
   arithmetic types.
 - `get<I>` and the parts of `<tuple>` that need it are absent.
@@ -682,10 +699,14 @@ propagating to an enclosing handler: that covers a destructor that throws while
 the stack is already unwinding, a by-value parameter's copy constructor, a
 `delete` that dispatches through a virtual destructor slot, and a call inside a
 lambda body invoked through its function pointer
-([ADR 0068](decisions/0068-implicit-noexcept.md), with its 2026-11-30
-amendment). Only that implicit rule is modelled — `noexcept` on other functions is
-not, and a call through a function pointer whose target is not statically known is
-not routed to a terminate pad.
+([ADR 0068](decisions/0068-implicit-noexcept.md), with its two 2026-11-30
+amendments). A function declared `noexcept` carries the same contract wherever it
+is called directly, and an indirect call enforces it when the compiler can prove
+the target: a cast call such as `((Hook)target)()`, or a pointer loaded from a
+constant initializer naming one function. A call through a function pointer whose
+target is not statically known is not routed to a terminate pad, because a
+`noexcept(false)` target may legally throw. A synthesized member destructor or
+global constructor/destructor wrapper owns the pad its own destructor calls need.
 
 ## 11. Command reference
 

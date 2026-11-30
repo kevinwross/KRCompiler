@@ -82,6 +82,12 @@ private:
     // presence stops the by-value assignment operator from being chosen instead.
     [[nodiscard]] bool record_declares_reference_assignment(
         const frontend::RecordInfo& record, bool rvalue) const;
+    // Whether the record declares a move constructor (a one-parameter
+    // constructor whose parameter is an rvalue reference to the record). Such a
+    // declaration makes the implicitly declared copy assignment operator
+    // deleted ([class.copy.assign]).
+    [[nodiscard]] bool record_declares_move_constructor(
+        const frontend::RecordInfo& record) const;
     void clone_inherited_methods();
     void generate_function(const frontend::AstNode& definition,
                            ir::Function* method_function = nullptr);
@@ -252,6 +258,29 @@ private:
     [[nodiscard]] ir::BasicBlock* ensure_noexcept_pad();
     // The terminating landing pad's block, emitted with the other pads.
     void emit_noexcept_pad();
+    // The function an indirect call's callee value provably names, when the
+    // compiler can follow it: the value may be a bitcast of a function (the IR
+    // shape of a cast call like `((Hook)target)()`), or a load from a constant
+    // global whose initializer is exactly one function address. A genuinely
+    // dynamic value answers null.
+    [[nodiscard]] const ir::Function* known_callee(ir::Value* callee) const;
+    // A synthesized body (a member destructor, a default constructor, a global
+    // constructor or destructor wrapper) is built while another function's
+    // lowering context is live. It calls the same destructors and copy
+    // constructors a written body would, so it must own a `noexcept.pad` of its
+    // own for the duration of its emission: the calls terminate there instead of
+    // unwinding into the function whose context happened to be current (ADR 0068
+    // amendment). `begin_` saves the enclosing noexcept state and makes the
+    // synthesized function the owner; `end_` emits the pad and restores it.
+    void begin_synthesized_body(ir::Function* function);
+    void end_synthesized_body();
+    struct NoexceptBodyState {
+        ir::Function* function = nullptr;
+        ir::BasicBlock* pad = nullptr;
+        ir::BasicBlock* landing_pad = nullptr;
+        bool unwinding_cleanup = false;
+    };
+    std::vector<NoexceptBodyState> noexcept_body_stack_;
     // A catch handler that leaves by a new exception must end its own catch
     // (`__cxa_end_catch`, which destroys the exception object) after the
     // handler's automatic objects have been destroyed and before the new
@@ -586,6 +615,10 @@ private:
         // emitted: the transfer target's state.
         std::size_t mark = 0;
         std::size_t handler_depth = 0;
+        // The innermost destructible object in scope at the label. A jump whose
+        // cleanup list is shorter than `mark` would enter that object's scope
+        // without constructing it, so the diagnostic names it.
+        std::string scope_name;
     };
     std::unordered_map<const ir::BasicBlock*, LabelState> label_states_;
     struct PendingGoto {
@@ -596,6 +629,9 @@ private:
         std::vector<CatchHandler> handlers;
         std::size_t mark = 0;
         ir::BasicBlock* landing_pad = nullptr;
+        // The jump's own source location, for a diagnostic emitted when its
+        // label turns out to be inside a scope the jump does not enter.
+        frontend::SourceLocation location;
     };
     std::unordered_map<ir::BasicBlock*, std::vector<PendingGoto>>
         pending_gotos_;

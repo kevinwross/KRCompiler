@@ -195,3 +195,37 @@ TEST_CASE("AST dump names the function") {
     krc::frontend::dump_ast(*result.root, out);
     CHECK(out.str().find("FunctionDefinition 'main'") != std::string::npos);
 }
+
+TEST_CASE("a declaration follows a label as a statement") {
+    // In C++ a declaration is a statement, so `label: T object;` must parse;
+    // it used to be read as an expression statement and rejected at the
+    // declarator.
+    const auto result = parse_cpp(R"SRC(
+struct Value { int number; };
+int main() {
+label:
+    Value value;
+    return value.number;
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+    REQUIRE(result.root);
+    const krc::frontend::AstNode* label = nullptr;
+    const auto visit = [&](const auto& self, const krc::frontend::AstNode& node) -> void {
+        if (node.kind == AstKind::LabelStatement) {
+            label = &node;
+        }
+        for (const auto& child : node.children) {
+            if (child) {
+                self(self, *child);
+            }
+        }
+    };
+    visit(visit, *result.root);
+    REQUIRE(label != nullptr);
+    CHECK(label->text == "label");
+    REQUIRE(label->children.size() == 1);
+    REQUIRE(label->children.front() != nullptr);
+    CHECK(label->children.front()->kind == AstKind::Declaration);
+}
+

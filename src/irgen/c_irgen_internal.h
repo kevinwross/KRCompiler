@@ -137,6 +137,18 @@ inline std::string method_key_of(std::string_view name, bool is_const) {
     return is_const ? std::string(name) + "#const" : std::string(name);
 }
 
+// The value category an assignment operator's parameter selects: `lvalue` for a
+// copy assignment, `rvalue` for a move assignment, `value` for a by-value
+// operand. It is part of the assignment's method key and of its mangled symbol,
+// so an out-of-line copy and move assignment are two functions rather than a
+// redefinition of one.
+inline std::string reference_kind_of(const frontend::TypePtr& parameter) {
+    if (!parameter || !parameter->is_reference) {
+        return "value";
+    }
+    return parameter->is_rvalue_reference ? "rvalue" : "lvalue";
+}
+
 // Whether a function declarator carries `const`. The qualifier is on the
 // FunctionDeclarator itself, so the walk stops there: a `const` inside a
 // parameter's type belongs to that parameter, not to the method.
@@ -163,6 +175,24 @@ inline bool declarator_declares_noexcept_false(const frontend::AstNode& declarat
     }
     for (const auto& child : declarator.children) {
         if (child && declarator_declares_noexcept_false(*child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a function declarator carries an explicit non-throwing specification
+// (`noexcept` or `noexcept(true)`; the parser records both as the `noexcept`
+// label). An exception escaping such a function calls std::terminate
+// ([except.spec]), which is the contract a statically known indirect call can
+// enforce.
+inline bool declarator_declares_noexcept(const frontend::AstNode& declarator) {
+    if (declarator.kind == frontend::AstKind::FunctionDeclarator) {
+        return std::find(declarator.labels.begin(), declarator.labels.end(),
+                         "noexcept") != declarator.labels.end();
+    }
+    for (const auto& child : declarator.children) {
+        if (child && declarator_declares_noexcept(*child)) {
             return true;
         }
     }

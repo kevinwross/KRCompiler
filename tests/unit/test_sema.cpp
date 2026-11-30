@@ -40,6 +40,26 @@ Analyzed analyze(std::string source, krc::target::TargetId target = krc::target:
 
 }  // namespace
 
+namespace {
+
+Analyzed analyze_cpp(std::string source) {
+    SourceManager sources;
+    DiagnosticEngine diagnostics(sources);
+    const auto file = sources.add_buffer("test.cpp", std::move(source));
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    Preprocessor preprocessor(sources, diagnostics, profile);
+    auto tokens = preprocessor.preprocess(file);
+    Parser parser(std::move(tokens), diagnostics, sources, true);
+    auto ast = parser.parse_translation_unit();
+    if (ast && !parser.had_error()) {
+        Sema sema(diagnostics, profile, true);
+        sema.analyze(*ast);
+    }
+    return Analyzed{diagnostics.has_errors(), diagnostics.warning_count()};
+}
+
+}  // namespace
+
 TEST_CASE("Sema accepts function calls and local variables") {
     const auto result = analyze(R"SRC(
 int add(int a, int b) { return a + b; }
@@ -179,3 +199,58 @@ TEST_CASE("Sema allows implicit functions on KR16 with a warning") {
     CHECK_FALSE(result.had_errors);
     CHECK(result.warnings == 1);
 }
+
+TEST_CASE("Sema rejects a goto that enters an unentered scope") {
+    // In C++ a jump into the scope of a variable skips its initialisation (and,
+    // for a class type, its construction), so the transfer is ill-formed and
+    // IRGen cannot model it.
+    const auto result = analyze_cpp(R"SRC(
+struct Guard { ~Guard() {} };
+int main() {
+    goto inside;
+    {
+        Guard guard;
+    inside:
+        return 1;
+    }
+}
+)SRC");
+    CHECK(result.had_errors);
+}
+
+TEST_CASE("Sema accepts a goto that leaves a scope") {
+    // Leaving a scope is the modelled transfer: the jump is legal and IRGen
+    // runs the destructors of the scopes it exits.
+    const auto result = analyze_cpp(R"SRC(
+struct Guard { ~Guard() {} };
+int main() {
+    int value = 0;
+    {
+        Guard guard;
+        goto after;
+    }
+after:
+    return value;
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema rejects a goto into a catch handler") {
+    const auto result = analyze_cpp(R"SRC(
+struct Error { int code; };
+int main() {
+    goto handler;
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (Error& caught) {
+    handler:
+        return caught.code;
+    }
+}
+)SRC");
+    CHECK(result.had_errors);
+}
+
