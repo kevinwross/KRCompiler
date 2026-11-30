@@ -69,6 +69,89 @@ std::optional<std::string> relative_under(const std::filesystem::path& root,
 
 }  // namespace
 
+namespace {
+
+// One lookup shared by the classification and the rewrite, so the two cannot
+// disagree about which option covers a path. `map` is non-null only for
+// `Mapped`, and `remainder` holds the components after the covering root.
+struct RecordedPathMatch {
+    RecordedPathClass kind = RecordedPathClass::Relative;
+    const RecordedPathMap* map = nullptr;
+    std::string remainder;
+};
+
+RecordedPathMatch match_recorded_path(std::string_view root,
+                                      std::span<const RecordedPathMap> maps,
+                                      std::string_view path) {
+    RecordedPathMatch match;
+    const std::filesystem::path recorded(path);
+    // An already-relative path is portable as it stands, and an absolute path is
+    // the only kind a host root or map can name. Everything else is `Unmapped`
+    // only if it is absolute.
+    if (!recorded.is_absolute()) {
+        return match;
+    }
+    // Root maps first: the sysroot or another external header root is mapped to
+    // its stable token before the source root gets a chance to make it relative
+    // to something host-specific (a staged sysroot lives under the build tree,
+    // which is usually under the source root).
+    for (const auto& map : maps) {
+        if (map.to.empty()) {
+            continue;
+        }
+        const auto remainder = relative_under(std::filesystem::path(map.from), recorded);
+        if (!remainder) {
+            continue;
+        }
+        match.kind = RecordedPathClass::Mapped;
+        match.map = &map;
+        match.remainder = *remainder;
+        return match;
+    }
+    if (!root.empty()) {
+        const auto remainder = relative_under(std::filesystem::path(root), recorded);
+        if (remainder) {
+            match.kind = RecordedPathClass::Rooted;
+            match.remainder = *remainder;
+            return match;
+        }
+    }
+    match.kind = RecordedPathClass::Unmapped;
+    return match;
+}
+
+}  // namespace
+
+RecordedPathClass classify_recorded_path(std::string_view root,
+                                         std::span<const RecordedPathMap> maps,
+                                         std::string_view path) {
+    return match_recorded_path(root, maps, path).kind;
+}
+
+std::string rewrite_recorded_path(std::string_view root, std::string_view path) {
+    return rewrite_recorded_path(root, std::span<const RecordedPathMap>{}, path);
+}
+
+std::string rewrite_recorded_path(std::string_view root,
+                                  std::span<const RecordedPathMap> maps,
+                                  std::string_view path) {
+    if (path.empty()) {
+        return std::string(path);
+    }
+    const auto match = match_recorded_path(root, maps, path);
+    switch (match.kind) {
+    case RecordedPathClass::Mapped:
+        return join_components(components(std::filesystem::path(match.map->to))) + "/" +
+               match.remainder;
+    case RecordedPathClass::Rooted:
+        return match.remainder;
+    case RecordedPathClass::Relative:
+    case RecordedPathClass::Unmapped:
+        break;
+    }
+    return std::string(path);
+}
+
 bool validate_recorded_path_map(const RecordedPathMap& map, std::string& error) {
     if (!std::filesystem::path(map.from).is_absolute()) {
         error = "root-map source '" + map.from + "' must be an absolute path";
@@ -96,48 +179,6 @@ bool validate_recorded_path_map(const RecordedPathMap& map, std::string& error) 
         }
     }
     return true;
-}
-
-std::string rewrite_recorded_path(std::string_view root, std::string_view path) {
-    return rewrite_recorded_path(root, std::span<const RecordedPathMap>{}, path);
-}
-
-std::string rewrite_recorded_path(std::string_view root,
-                                  std::span<const RecordedPathMap> maps,
-                                  std::string_view path) {
-    if (path.empty()) {
-        return std::string(path);
-    }
-    const std::filesystem::path recorded(path);
-    // An already-relative path is portable as it stands, and an absolute path is
-    // the only kind a host root or map can name. Everything else is copied
-    // unchanged.
-    if (!recorded.is_absolute()) {
-        return std::string(path);
-    }
-    // Root maps first: the sysroot or another external header root is mapped to
-    // its stable token before the source root gets a chance to make it relative
-    // to something host-specific (a staged sysroot lives under the build tree,
-    // which is usually under the source root).
-    for (const auto& map : maps) {
-        if (map.to.empty()) {
-            continue;
-        }
-        const auto remainder = relative_under(std::filesystem::path(map.from), recorded);
-        if (!remainder) {
-            continue;
-        }
-        return join_components(components(std::filesystem::path(map.to))) + "/" +
-               *remainder;
-    }
-    if (root.empty()) {
-        return std::string(path);
-    }
-    const auto remainder = relative_under(std::filesystem::path(root), recorded);
-    if (!remainder) {
-        return std::string(path);
-    }
-    return *remainder;
 }
 
 SourceFile::SourceFile(std::uint32_t id, std::string name, std::string text)
@@ -307,9 +348,25 @@ void SourceManager::set_recorded_path_maps(std::vector<RecordedPathMap> maps) {
     recorded_path_maps_ = std::move(maps);
 }
 
+void SourceManager::set_strict_recorded_paths(bool strict) {
+    strict_recorded_paths_ = strict;
+}
+
 std::string SourceManager::recorded_file_name(SourceLocation location) const {
-    return rewrite_recorded_path(recorded_source_root_, recorded_path_maps_,
-                                 file_name(location));
+    const auto name = file_name(location);
+    if (strict_recorded_paths_ &&
+        classify_recorded_path(recorded_source_root_, recorded_path_maps_, name) ==
+            RecordedPathClass::Unmapped) {
+        // Remember each host root once: every statement in a header asks for the
+        // same record, and the diagnostic names the path once.
+        const auto recorded = std::find_if(
+            unmapped_recorded_paths_.begin(), unmapped_recorded_paths_.end(),
+            [name](const std::string& seen) { return std::string_view(seen) == name; });
+        if (recorded == unmapped_recorded_paths_.end()) {
+            unmapped_recorded_paths_.emplace_back(name);
+        }
+    }
+    return rewrite_recorded_path(recorded_source_root_, recorded_path_maps_, name);
 }
 
 void SourceManager::push_include(std::uint32_t file_id) {

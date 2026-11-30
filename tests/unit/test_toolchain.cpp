@@ -235,6 +235,47 @@ TEST_CASE("A malformed root map is refused before a record is written") {
           std::string::npos);
 }
 
+TEST_CASE("A strict build refuses an uncovered absolute translation-unit name") {
+    // The caller-supplied name reaches the KR216 label hash and the KR232
+    // assembler's record and hash, so the fail-closed policy covers it even when
+    // the source text comes from memory (ADR 0020's third amendment).
+    const auto base = std::filesystem::current_path();
+    const auto root = (base / "tu-name-checkout").string();
+    const auto foreign_name = (base / "tu-name-elsewhere" / "prog.c").string();
+    const std::string text = "int main() { return 0; }";
+
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr216;
+    options.source_root = root;
+    options.source_name = foreign_name;
+    const auto refused = krc::toolchain::compile(source("prog.c", text), options);
+    CHECK_FALSE(refused.ok);
+    REQUIRE_FALSE(refused.diagnostics.empty());
+    CHECK(refused.diagnostics.front().message.find("covered by no --root-map") !=
+          std::string::npos);
+    CHECK(refused.diagnostics.front().message.find(foreign_name) != std::string::npos);
+
+    // The opt-out records the name unchanged, and a name under the source root is
+    // rewritten rather than refused.
+    krc::toolchain::Options opted_out = options;
+    opted_out.record_absolute_paths = true;
+    CHECK(krc::toolchain::compile(source("prog.c", text), opted_out).ok);
+    krc::toolchain::Options rooted = options;
+    rooted.source_name = (std::filesystem::path(root) / "src" / "prog.c").string();
+    CHECK(krc::toolchain::compile(source("prog.c", text), rooted).ok);
+
+    // The KR232 assembler records the same name, so it refuses it there too.
+    krc::toolchain::Options kr232;
+    kr232.target = krc::toolchain::Target::Kr232;
+    kr232.source_root = root;
+    kr232.source_name = foreign_name;
+    const auto assembled =
+        krc::toolchain::assemble(".text\nmain:\n    RET\n", kr232);
+    CHECK_FALSE(assembled.ok);
+    CHECK(assembled.error.find("covered by no --root-map") != std::string::npos);
+    CHECK(assembled.error.find(foreign_name) != std::string::npos);
+}
+
 TEST_CASE("A build from strings leaves the working directory empty") {
     EmptyWorkingDirectory directory;
     REQUIRE_MESSAGE(directory.ok(), directory.message());

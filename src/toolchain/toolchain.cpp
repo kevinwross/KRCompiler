@@ -249,6 +249,38 @@ void strip_target_directive(std::string& assembly) {
 }
 
 }  // namespace
+
+namespace {
+
+// Whether a stage must refuse a recorded path no option covers (ADR 0020's third
+// amendment): only a remap build that has not opted out. A build with neither
+// option records exactly what it recorded before.
+bool recorded_paths_strict(const Options& options) {
+    return (!options.source_root.empty() || !options.root_maps.empty()) &&
+           !options.record_absolute_paths;
+}
+
+// The refusal for one absolute path no root or map covers: the path names the
+// caller's host, and the message names both remedies.
+std::string unmapped_recorded_path_message(std::string_view path) {
+    return "recorded path '" + std::string(path) +
+           "' is absolute and covered by no --root-map; add "
+           "--root-map=<absolute directory>=<token> to name its origin, or pass "
+           "--record-absolute-paths to record host paths";
+}
+
+// True when `path` is a recorded path a strict build refuses. The caller-supplied
+// translation-unit name is checked separately from the source files because the
+// compiler does not open it: the driver sets it to the input it has already
+// checked, but a host that calls the facade directly can name any path.
+bool records_unmapped_path(const Options& options, std::string_view path) {
+    return !path.empty() && recorded_paths_strict(options) &&
+           frontend::classify_recorded_path(options.source_root, options.root_maps, path) ==
+               frontend::RecordedPathClass::Unmapped;
+}
+
+}  // namespace
+
 AssembleResult assemble_impl(std::string_view assembly, std::string_view debug_info,
                              const Options& options) {
     AssembleResult result;
@@ -258,6 +290,13 @@ AssembleResult assemble_impl(std::string_view assembly, std::string_view debug_i
     }
     const auto id = to_target_id(options.target);
     const auto& profile = target::get_target(id);
+    // The KR232 assembler records the translation-unit name in the object's
+    // `.debug_info` and its whole-text hash, so a strict build refuses an
+    // uncovered absolute name here, where it would become a record.
+    if (id == target::TargetId::Kr232 && records_unmapped_path(options, options.source_name)) {
+        result.error = unmapped_recorded_path_message(options.source_name);
+        return result;
+    }
     linker::KroObject object;
     std::string error;
 
@@ -666,9 +705,27 @@ CompileResult compile(const Source& source, const Options& options) {
         return result;
     }
 
+    // The KR216 backend mixes the caller-supplied translation-unit name into its
+    // debug-label hash, so a strict build refuses an uncovered absolute name
+    // before the front end runs. The driver sets this name to the input it has
+    // already checked; a host that calls the facade directly can pass any path.
+    if (id == target::TargetId::Kr216 && needs_backend &&
+        records_unmapped_path(options, options.source_name)) {
+        frontend::SourceManager sources;
+        frontend::DiagnosticEngine diagnostics(sources);
+        diagnostics.report(frontend::Severity::Error,
+                           unmapped_recorded_path_message(options.source_name));
+        finish_compile(result, diagnostics, sources);
+        return result;
+    }
+
     frontend::SourceManager sources;
     sources.set_recorded_source_root(options.source_root);
     sources.set_recorded_path_maps(options.root_maps);
+    // ADR 0020's third amendment: a build that asked for portable records refuses
+    // an absolute record it cannot make portable instead of silently keeping the
+    // host path. The opt-out restores the historical recording for debugging.
+    sources.set_strict_recorded_paths(recorded_paths_strict(options));
     frontend::DiagnosticEngine diagnostics(sources);
     frontend::Preprocessor preprocessor(sources, diagnostics, profile,
                                         preprocessor_options(options));
@@ -697,6 +754,20 @@ CompileResult compile(const Source& source, const Options& options) {
     irgen::CIRGen irgen(sema, *ast, profile, diagnostics, options.exceptions, options.rtti);
     auto module = irgen.generate();
     if (!module) {
+        finish_compile(result, diagnostics, sources);
+        return result;
+    }
+    // A strict build has now recorded every debug path it would carry. A path
+    // that stayed absolute names a host root no option covers; refuse before the
+    // object or the generated assembly exists, and name every such root so the
+    // caller can map it. Reporting in sorted order keeps the diagnostic stable.
+    if (!sources.unmapped_recorded_paths().empty()) {
+        std::vector<std::string> unmapped = sources.unmapped_recorded_paths();
+        std::sort(unmapped.begin(), unmapped.end());
+        for (const auto& path : unmapped) {
+            diagnostics.report(frontend::Severity::Error,
+                               unmapped_recorded_path_message(path));
+        }
         finish_compile(result, diagnostics, sources);
         return result;
     }

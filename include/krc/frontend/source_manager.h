@@ -59,6 +59,26 @@ struct RecordedPathMap {
 [[nodiscard]] bool validate_recorded_path_map(const RecordedPathMap& map,
                                               std::string& error);
 
+// How ADR 0020's recorded-path policy classifies one path (third amendment).
+// The class decides both the record and whether the policy must refuse it: a
+// `Mapped` or `Rooted` path is rewritten to a portable form, `Relative` is
+// already portable and is copied unchanged, and `Unmapped` is the host path the
+// fail-closed policy exists to catch.
+enum class RecordedPathClass {
+    Relative,
+    Mapped,
+    Rooted,
+    Unmapped,
+};
+
+// Classifies `path` with the same rule `rewrite_recorded_path` applies: a
+// relative (or empty) path is `Relative`; an absolute path under the first
+// usable `maps` entry is `Mapped`; otherwise an absolute path under `root` is
+// `Rooted`; anything else absolute is `Unmapped`. Lexical only, like the rewrite:
+// no filesystem, working-directory, symlink or case dependence.
+[[nodiscard]] RecordedPathClass classify_recorded_path(
+    std::string_view root, std::span<const RecordedPathMap> maps, std::string_view path);
+
 // Rewrites `path` to the portable form a debug record carries (ADR 0020):
 //
 // 1. the first entry of `maps` whose absolute `from` lexically contains `path`
@@ -131,6 +151,23 @@ public:
     // applied, in match order (ADR 0020's sysroot/header mapping). Set it before
     // the first buffer is added; the compiler sets it from `Options::root_maps`.
     void set_recorded_path_maps(std::vector<RecordedPathMap> maps);
+    // The fail-closed half of the recorded-path policy (ADR 0020's third
+    // amendment). When enabled, `recorded_file_name` also remembers every path
+    // it would record unchanged because it is absolute and covered by neither the
+    // source root nor a map (`RecordedPathClass::Unmapped`, see
+    // `unmapped_recorded_paths`). The compiler reports each one and refuses the
+    // translation unit after lowering, before any object is written; that is the
+    // only effect -- a covered path is still rewritten. Disabled by default, so a
+    // `SourceManager` used outside a remap build behaves exactly as before.
+    void set_strict_recorded_paths(bool strict);
+    [[nodiscard]] bool strict_recorded_paths() const noexcept { return strict_recorded_paths_; }
+    // The distinct absolute paths recorded unrewritten while strict: the host
+    // roots a build must cover with `--root-map` or `--source-root`. The order is
+    // the recording order; the compiler sorts before reporting so the diagnostic
+    // order is stable.
+    [[nodiscard]] const std::vector<std::string>& unmapped_recorded_paths() const noexcept {
+        return unmapped_recorded_paths_;
+    }
     // The path a debug record carries for `location`: `file_name(location)`
     // mapped through the recorded maps and root. Diagnostics and `__FILE__` keep
     // the physical path, which is what the user typed.
@@ -154,6 +191,8 @@ private:
     std::vector<std::uint32_t> include_stack_;
     std::string recorded_source_root_;
     std::vector<RecordedPathMap> recorded_path_maps_;
+    bool strict_recorded_paths_ = false;
+    mutable std::vector<std::string> unmapped_recorded_paths_;
 };
 
 }  // namespace krc::frontend

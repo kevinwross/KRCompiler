@@ -130,6 +130,16 @@ struct Options {
     // relative record is never rewritten. Each `from` must be absolute and each
     // `to` a non-empty relative prefix without `.`/`..` components.
     std::vector<frontend::RecordedPathMap> root_maps;
+    // Opt out of the fail-closed recorded-path policy (ADR 0020's third
+    // amendment). With a remap option set, the compile stage refuses any absolute
+    // path it would record unchanged -- one under neither `source_root` nor a
+    // map, for example a header reached through an absolute `-I` tree -- because
+    // that path still names the build host. Setting this true records such paths
+    // unchanged instead, for a debugging session that wants the physical
+    // location. It never changes which paths are rewritten, and only the compile
+    // stage consults it: the link stage keeps its tolerant rewrite because it may
+    // be given objects compiled without the option.
+    bool record_absolute_paths = false;
     // The translation unit's own name, recorded in the debug bridge so a debugger
     // can open the file. Empty records "assembly", which is what the kr232
     // assembler recorded for every input before this existed.

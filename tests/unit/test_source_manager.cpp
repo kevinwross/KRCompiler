@@ -5,7 +5,9 @@
 #include "doctest.h"
 #include "krc/frontend/source_manager.h"
 
+using krc::frontend::classify_recorded_path;
 using krc::frontend::LineColumn;
+using krc::frontend::RecordedPathClass;
 using krc::frontend::RecordedPathMap;
 using krc::frontend::rewrite_recorded_path;
 using krc::frontend::SourceLocation;
@@ -239,4 +241,93 @@ TEST_CASE("source manager records a token-mapped header path") {
     CHECK(std::string(sources.file_name(header_location)) == header);
     CHECK(sources.recorded_file_name(header_location) == "sysroot/include/array");
     CHECK(sources.recorded_file_name(source_location) == "src/prog.cpp");
+}
+
+TEST_CASE("recorded path classification names the rule that covers a path") {
+    const auto base = std::filesystem::current_path();
+    const auto repo = base / "classify-checkout";
+    const auto sysroot = repo / "build" / "stage" / "sysroot";
+    const auto external = base / "classify-sdk";
+    const std::vector<RecordedPathMap> maps{{sysroot.string(), "sysroot"}};
+
+    // A relative path (including the empty one) is portable as it stands.
+    CHECK(classify_recorded_path(repo.string(), maps, "src/prog.c") ==
+          RecordedPathClass::Relative);
+    CHECK(classify_recorded_path(repo.string(), maps, "") == RecordedPathClass::Relative);
+
+    // A map is consulted before the source root, exactly as the rewrite does.
+    CHECK(classify_recorded_path(repo.string(), maps,
+                                 (sysroot / "include" / "stdarg.h").string()) ==
+          RecordedPathClass::Mapped);
+    CHECK(classify_recorded_path(repo.string(), maps,
+                                 (repo / "src" / "prog.c").string()) ==
+          RecordedPathClass::Rooted);
+
+    // An absolute path under neither the root nor a map is the host path the
+    // fail-closed policy exists to catch.
+    CHECK(classify_recorded_path(repo.string(), maps, (external / "include" / "x.h").string()) ==
+          RecordedPathClass::Unmapped);
+    // The same absolute path without the source root is unmapped too.
+    CHECK(classify_recorded_path(std::string{}, maps,
+                                 (repo / "src" / "prog.c").string()) ==
+          RecordedPathClass::Unmapped);
+    // A relative root cannot cover an absolute path; that is the link stage's
+    // historical tolerance, not a rooted record.
+    CHECK(classify_recorded_path("relative/dir", maps,
+                                 (repo / "src" / "prog.c").string()) ==
+          RecordedPathClass::Unmapped);
+
+    // The classification and the rewrite agree on absolute paths: `Unmapped` is
+    // exactly the case in which the rewrite hands back the input bytes unchanged.
+    for (const auto& path :
+         {(sysroot / "include" / "stdarg.h").string(),
+          (repo / "src" / "prog.c").string(), (external / "include" / "x.h").string()}) {
+        const bool unmapped = classify_recorded_path(repo.string(), maps, path) ==
+                              RecordedPathClass::Unmapped;
+        CHECK(unmapped == (rewrite_recorded_path(repo.string(), maps, path) == path));
+    }
+}
+
+TEST_CASE("a strict source manager names the absolute paths no option covers") {
+    const auto base = std::filesystem::current_path();
+    const auto repo = base / "strict-checkout";
+    const auto external = base / "strict-sdk";
+    const auto unmapped = (base / "strict-elsewhere" / "other.h").string();
+
+    SourceManager sources;
+    sources.set_recorded_source_root(repo.string());
+    sources.set_recorded_path_maps({{external.string(), "external"}});
+    sources.set_strict_recorded_paths(true);
+    CHECK(sources.strict_recorded_paths());
+
+    const auto header = sources.add_buffer((external / "include" / "sdk" / "mathx.h").string(),
+                                           "// header\n");
+    const auto stray = sources.add_buffer(unmapped, "// stray\n");
+    const auto source = sources.add_buffer((repo / "src" / "prog.c").string(),
+                                          "int main() { return 0; }\n");
+    const auto relative = sources.add_buffer("relative/portable.h", "// relative\n");
+
+    // Covered paths are rewritten, not refused, and a relative path stays as it
+    // is: strictness changes what is refused, never what is rewritten.
+    CHECK(sources.recorded_file_name(sources.location(header, 0)) ==
+          "external/include/sdk/mathx.h");
+    CHECK(sources.recorded_file_name(sources.location(source, 0)) == "src/prog.c");
+    CHECK(sources.recorded_file_name(sources.location(relative, 0)) == "relative/portable.h");
+    CHECK(sources.unmapped_recorded_paths().empty());
+
+    // The uncovered absolute path is recorded unchanged and named once, however
+    // many locations ask for it.
+    CHECK(sources.recorded_file_name(sources.location(stray, 0)) == unmapped);
+    static_cast<void>(sources.recorded_file_name(sources.location(stray, 1)));
+    REQUIRE(sources.unmapped_recorded_paths().size() == 1);
+    CHECK(sources.unmapped_recorded_paths().front() == unmapped);
+
+    // A manager that was never made strict records the same paths and reports no
+    // violation, which is the behaviour outside a remap build.
+    SourceManager lenient;
+    lenient.set_recorded_source_root(repo.string());
+    lenient.set_recorded_path_maps({{external.string(), "external"}});
+    const auto lenient_stray = lenient.add_buffer(unmapped, "// stray\n");
+    CHECK(lenient.recorded_file_name(lenient.location(lenient_stray, 0)) == unmapped);
+    CHECK(lenient.unmapped_recorded_paths().empty());
 }

@@ -60,6 +60,8 @@ void print_usage(std::ostream& out) {
         << "  --source-root DIR      Record debug source paths relative to an absolute DIR\n"
         << "  --root-map FROM=TO     Record debug paths under absolute FROM as TO/...\n"
         << "                         (repeatable; the first match wins)\n"
+        << "  --record-absolute-paths  Record absolute debug paths no option covers\n"
+        << "                         instead of refusing them (compile stage only)\n"
         << "\n"
         << "Targets:\n"
         << "  kr32                   ILP32; C and C++\n"
@@ -541,6 +543,7 @@ int main(int argc, char** argv) {
     std::string sysroot_path = KRC_SYSROOT_DIR;
     std::string source_root;
     std::vector<frontend::RecordedPathMap> root_maps;
+    bool record_absolute_paths = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
@@ -734,6 +737,13 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        // The opt-out from the fail-closed recorded-path policy (ADR 0020's third
+        // amendment). It permits the historical recording, not a different
+        // rewrite; it only matters when `--source-root` or `--root-map` is given.
+        if (argument == "--record-absolute-paths") {
+            record_absolute_paths = true;
+            continue;
+        }
         if (argument == "-c") {
             emit_object = true;
             continue;
@@ -783,21 +793,20 @@ int main(int argc, char** argv) {
     if (!root_maps.empty() && dump_symbols) {
         return fail("--root-map applies to compilation and linking, not --dump-symbols");
     }
+    if (record_absolute_paths && dump_symbols) {
+        return fail("--record-absolute-paths applies to compilation, not --dump-symbols");
+    }
     // A build that passes no recorded-path option records exactly what it was
-    // given, as before; only a build that asked for portability is checked.
-    if (!source_root.empty() || !root_maps.empty()) {
+    // given, as before; only a build that asked for portability is checked. The
+    // opt-out restores the historical behaviour for every input, which is why it
+    // also skips this early check: the compile stage then permits the same path.
+    if (!record_absolute_paths && (!source_root.empty() || !root_maps.empty())) {
         for (const auto& input : inputs) {
-            const std::filesystem::path path(input);
-            if (!path.is_absolute()) {
+            if (!std::filesystem::path(input).is_absolute()) {
                 continue;
             }
-            bool covered = !source_root.empty() &&
-                           frontend::rewrite_recorded_path(source_root, input) != input;
-            if (!covered && !root_maps.empty()) {
-                covered = frontend::rewrite_recorded_path(std::string{}, root_maps, input) !=
-                          input;
-            }
-            if (covered) {
+            if (frontend::classify_recorded_path(source_root, root_maps, input) !=
+                frontend::RecordedPathClass::Unmapped) {
                 continue;
             }
             if (!source_root.empty()) {
@@ -895,6 +904,7 @@ int main(int argc, char** argv) {
     // alone, so the two stages compose.
     options.source_root = source_root;
     options.root_maps = root_maps;
+    options.record_absolute_paths = record_absolute_paths;
     if (emit_assembly || emit_object) {
         options.stage = toolchain::Stage::Assembly;
     } else if (dump_ir || dump_stats) {

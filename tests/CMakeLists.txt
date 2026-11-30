@@ -8526,6 +8526,47 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 "-DEXPECT=no --root-map contains input"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
 
+    # ADR 0020's third amendment: an external header tree reached through an
+    # absolute `-I` no map covers is a host path the object would carry, so the
+    # policy refuses it and names the path. A covered tree records its token.
+    # The identity rows copy the SDK under two absolute locations and require
+    # identical bytes; KR232 is included because its assembler hashes the whole
+    # assembly text, which carries the header path in `.debug_line`.
+    foreach(external_header_target kr32 kr232)
+        add_test(NAME krc_external_header_remap_identity_${external_header_target}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/external_header_remap/identity_${external_header_target}
+                    -DMODE=identity
+                    -DKRC_TARGET=${external_header_target}
+                    -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+    endforeach()
+    add_test(NAME krc_external_header_remap_unmapped
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/external_header_remap/unmapped
+                -DMODE=unmapped
+                -DKRC_TARGET=kr32
+                -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+    add_test(NAME krc_external_header_remap_opt_out
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/external_header_remap/opt_out
+                -DMODE=opt-out
+                -DKRC_TARGET=kr32
+                -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+    add_test(NAME krc_external_header_remap_relative
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/external_header_remap/relative
+                -DMODE=relative
+                -DKRC_TARGET=kr32
+                -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+
     krc_add_cli_determinism_test(krc)
 endif()
 
