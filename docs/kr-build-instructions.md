@@ -737,6 +737,12 @@ green. Today the single known exception is `kr216`'s `density_benchmark` (§8).
     the drift rows exist to catch exactly that.
 
 ## 13. What this document does not cover
+## 12.1 The family gate is the required pre-push check
+
+- A change to compiler code, a test or a gate script runs `../kr232/scripts/check-family.ps1` before the batch is pushed; when ARM64 is in scope, `../kr232/scripts/check-arm64.ps1` runs as well. Record the result in `implementation.md` under `## Gate verification`.
+- **Both gates inspect the working tree, not git.** They build and test whatever is checked out, including uncommitted or unrelated dirty files, and neither compares the local HEAD with the remote. Run the gate on the revision you intend to publish, and treat a green gate on a dirty tree as evidence for that tree only.
+- The gate is local: there is no hosted runner. A pass on one host says nothing about another host's row.
+
 
 - Policy and required tiers per change: `AGENTS.md` and `AGENTS.local.md` in each
   repository.

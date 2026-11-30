@@ -226,3 +226,46 @@ The first test pass after the clean build had 83 executed-image failures because
 the current ARM64 sibling builds (`kr32/build/arm64-gate/kr32` and
 `kr16/build/arm64-clean-krc/kr16`) and rerunning the same build gave 973/973. No
 source change was needed.
+## 2026-11-29T06:32:00-08:00 — master @ 54fbbe5
+
+- Host: BitWhiz (Raspberry Pi 5, Debian 13 trixie, aarch64)
+- Range: first run after the KR232 exception milestone
+- Docs-only: no
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1030/1030; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 5745 assertions, 0 failed
+- Next: nothing pending
+
+Recorded retroactively from the lead session's run of `../kr232/scripts/check-arm64.ps1` against the pushed revision.
+
+## 2026-11-29T07:58:00-08:00 — master @ d076faf
+
+- Host: BitWhiz (Raspberry Pi 5, Debian 13 trixie, aarch64)
+- Range: after the M6 follow-ups (handler exit, `-fno-rtti`, cross-host determinism fix)
+- Docs-only: no
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1047/1047; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 5762 assertions, 0 failed
+- Next: nothing pending
+
+## 2026-11-29T09:22:00-08:00 — master @ 9fed491
+
+- Host: BitWhiz (Raspberry Pi 5, Debian 13 trixie, aarch64)
+- Range: after handler-exit destruction, `-fno-rtti`, and the determinism linker fix
+- Docs-only: no
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1052/1052; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 5765 assertions, 0 failed
+- Next: nothing pending
+
+## 2026-11-29T10:20:00-08:00 — master @ 61e6153
+
+- Host: BitWhiz (Raspberry Pi 5, Debian 13 trixie, aarch64)
+- Range: after the catch-copy conformance batch (nested copy construction, terminate on throwing handler copy)
+- Docs-only: no
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1055/1055; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 5791 assertions, 0 failed
+- Next: nothing pending
+
+All four entries were taken from `../kr232/scripts/check-arm64.ps1` runs by the lead session against the pushed revisions; the script resolves its own build on BitWhiz and does not inspect the local working tree.
