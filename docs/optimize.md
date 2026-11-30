@@ -585,7 +585,7 @@ shortfall names the number rather than being marked "in progress".
 | **OG3** | `phi` lowering + mem2reg (E6, F1) | `phi` lowering and cross-block promotion land, a fixture whose loop-carried value survives promotion, and the IR dump shows `phi` compiled by both backends. The original "further ≥10%" figure is withdrawn: it assumed a phi copy costs more than the load it replaced | **closed as unreachable, not outstanding**: both landed and E6 measured **−120 instructions (−0.3%)**, because a phi copy costs one store where the load it replaces cost one load. `benchmarks/` shows no further 10% to have, so the target is withdrawn rather than chased |
 | **OG4** | Layer 3 (machine IR + allocation) | frame bytes down ≥50% on the corpus and instruction count down ≥15%; `-O1` still line-accurate under the debugger; KR16 measured separately and reported, not assumed | **half met**: instruction count −15.5% and KR16 measured and reported (ADR 0049); **frame bytes are down 28.9% on the corpus** (30,464 → 21,664) and 45.1% on `kr32/libc.c`, because a value the allocator keeps in a register no longer reserves a slot. The remaining gap is what must keep its slot — parameters, allocas and `.addr` variables the debugger names — and the machine IR that would address the rest does not exist. **The line-accuracy half is measured and holds with one named exception**: over 26 corpus programs, two source lines lose their address at `-O1` (`control.c`'s `continue;` and `break;`), because E5 eliminates the single-`br` block each lowers to, and `krc_debug_dap_session_o1` places a verified breakpoint in an `-O1` image, stops in `main` at the requested line and reads a local's value |
 | **OG5** | Layer 4 + `-O1` as a product | the bounded peephole landed, `-O1` documented in `docs/release-notes.md`, the metric table checked in and current, and the suite green at both levels on six configurations | **met**: the branch-to-next-label peephole landed (P2), `docs/release-notes.md` now documents both levels and their measured effect, `benchmarks/size.tsv` and `ticks.tsv` are regenerated at this revision, and the six-configuration clean gate at `c8b70b2` passed 875/875 with 44 executed `-O1` tests |
-| **OG6** | the `-Os` size tier (§14) | `-Os` text is not larger than `-O2`'s on the measured corpus and runtimes, on a fixture sweep of every file that compiles as one unit on each target, and is strictly smaller on the two fixtures built to exercise the size policy; both fixtures execute at `-O0`, `-O1`, `-O2` and `-Os`; `-Os` is deterministic, and `-O2`'s text does not move | **met**: KR32 corpus 33,764 → 33,640 bytes, KR32 runtime 82,644 → 82,412, KR16 runtime 17,146 → 15,738, `os_size.c` 448 → 292 and `os_size.cpp` 640 → 492; the sweep finds no file larger on any target (KR32 573 files: 180 smaller/393 equal; KR16 501: 463/38; KR232 533 and KR216 540: all equal). `krc_os_size_{c,cpp,kr16,kr216,kr232}`, `krc_link/run_os_size_*`, `krc_run_os_size_cpp_*`, `krc_kr16_os_size_image`/`krc_run_kr16_os_size` and `krc_determinism_os_object` cover it ([D-057](../plan.md#appendix-a--decision-log), [ADR 0069](decisions/0069-size-optimisation-tier.md)) |
+| **OG6** | the `-Os` size tier (§14) | `-Os` text is not larger than `-O2`'s on the measured corpus and runtimes, on a fixture sweep of every file that compiles as one unit on each target, and is strictly smaller on the fixtures built to exercise the size policy; those fixtures execute at `-O0`, `-O1`, `-O2` and `-Os`; `-Os` is deterministic, and `-O2`'s text does not move except by the measured KR32 producer-move removal (D-058) | **met**: KR32 corpus 33,704 = 33,704 bytes, KR32 runtime 82,412 = 82,412, KR16 runtime 17,146 → 15,738, KR216 and KR232 runtimes unchanged at 31,788 and 86,477, `os_size.c` 428 → 292, `os_size.cpp` 628 → 492 and `os_size_frame.c` 560 → 512 on KR32 (532 → 378 on KR16, 619 → 536 on KR216, 638 → 629 on KR232); the sweep finds no file larger on any target (KR32 586 files: 8 smaller/578 equal; KR16 510: 472/38; KR216 563: 3/560; KR232 546: 2/544). `krc_os_size_{c,cpp,kr16,kr216,kr232,kr216_frames,kr232_frames}`, `krc_link/run_os_size_*`, `krc_run_os_size_cpp_*`, `krc_kr16_os_size_image`/`krc_run_kr16_os_size` and `krc_determinism_os_object` cover it ([D-057 and D-058](../plan.md#appendix-a--decision-log), [ADR 0069](decisions/0069-size-optimisation-tier.md)) |
 
 Each gate is recorded in `implementation.md` under `## Gate verification` in the existing shape,
 with the corpus table as its evidence.
@@ -644,8 +644,9 @@ path that owns every slot address (ADR 0051, proposed) and scope ranges in KDBG 
 `plan.md` §8.8 and D-052 said `-Os` took the `-O2` path in v1. D-057 and
 [ADR 0069](decisions/0069-size-optimisation-tier.md) make it a distinct tier, and this section is
 its contract. It is a size tier in the same sense as the levers in §6: it changes **how** an
-existing cost is paid, not what the program computes. `-O0`, `-O1` and `-O2` do not move; in
-particular, `-O2`'s emitted text is byte-for-byte what it was before the tier existed.
+existing cost is paid, not what the program computes. `-O0` and `-O1` do not move. `-O2`'s text
+moved once, by the measured KR32 producer-move removal of D-058 (§14.1); it keeps its historical
+text on KR16.
 
 ### 14.1 What the tier adds
 
@@ -655,44 +656,62 @@ the IR inliner or is a bounded text rewrite like the Layer 4 peepholes.
 
 **Size inlining (`src/ir/inline.cpp`, `InlinePolicy::Size`).** A single-call-site leaf is still
 inlined — whether or not the budget can price its instructions — because the body only relocates
-while the CALL, the callee frame and its `.cpp_except` descriptor disappear, so that inline can only
-shrink. The `-Os` body cap is 64 IR instructions instead of `-O2`'s 12 for that reason. A body used
-at several call sites is inlined only when
+while the CALL, the callee frame and its `.cpp_except` descriptor disappear. The `-Os` body cap is
+64 IR instructions instead of `-O2`'s 12 for that reason. A body used at several call sites is
+inlined only when
 
 ```
-(call_sites - 1) * body_cost <= call_sites + 6
+(call_sites - 1) * body_cost <= call_sites + frame_floor
 ```
 
 `body_cost` charges each IR instruction the largest machine expansion the backends produce for it,
 so an integer operation costs four instructions (two operand loads, the operation, and a result
 store), a load two, a store three, and a conversion three. The `call_sites` term is the CALL
-instruction each inlined site removes, and the 6 is the smallest prologue/epilogue every backend
-emits. The budget is deliberately one-sided: if it cannot show that the copies cost no more than the
+instruction each inlined site removes. `frame_floor` is the target's minimum prologue/epilogue
+instruction count the inline also removes: six on KR32 and KR16 (frame push, frame setup, stack
+teardown, frame pop, return and its stack adjustment), three on KR216 and KR232 (ENTER, LEAVE,
+RET). The budget is deliberately one-sided: if it cannot show that the copies cost no more than the
 calls and frame the inline removes, the callee is not inlined. It refuses recursion, an
 address-taken callee, a callee named by a global initializer, more than eight call sites, and any
 instruction whose lowering is unbounded or a 64-bit pair (`select`, an aggregate or intrinsic copy,
 a helper-lowered op, an `i64` arithmetic instruction).
 
+**Frame-aware budget (KR216 and KR232).** Their frame access names a slot through a direct
+displacement — 127 bytes on KR216, 128 on KR232 — and past it the backend materialises the address
+in a scratch register, costing three instructions instead of one. A cloned body's spilled slots
+can therefore push a caller access over that limit and grow the text even though the body only
+relocates, which is why `-Os` originally ran `-O2`'s pipeline on those targets. A backend now
+supplies `SizeInlineFrameModel` (`src/ir/passes.h`): the frame bytes one cloned value reserves
+(one target slot for a scalar, the rounded size plus a slot of alignment slack for a wide value or
+an alloca), the backend's own frame size for each caller, the direct displacement, and the frame
+floor. The inliner accepts an inline only when every caller satisfies
+
+```
+frame_bytes(caller) + call_sites(caller) * body_slot_bytes <= direct_frame_limit
+```
+
+so the growth cannot widen an access. A single-call-site body in the 13–64 range is inlined only
+under that test; a body `-O2` would also inline keeps `-O2`'s decision, so `-Os` cannot become
+larger than `-O2` wherever the `-O2` inline was the smaller form; a multi-site body must also fit
+the instruction budget. A body whose growth could widen an access is refused.
+
 **KR32 producer-move coalescing (`coalesce_producer_moves`).** The emitter computes a value in
 `R12`–`R15` and copies it to an argument or return register with a `MOV`; that copy is one word per
-computed value. The pass rewrites the producer to write the destination directly and drops the move.
-Unlike the `-O1` copy coalescer, which refuses a rewrite across a branch-target label, this one uses
-the shared text CFG's liveness (`machine::build_control_flow` + `compute_liveness`) to accept the
-rewrite when the scratch register is dead on every successor. The destination must be untouched
-between the producer and the copy, and the producer must be a three-operand integer operation — the
-two constraints together are what keeps an earlier value of the destination from being observed.
+computed value. The pass rewrites the producer to write the destination directly and drops the
+move. Unlike the `-O1` copy coalescer, which refuses a rewrite across a branch-target label, this
+one uses the shared text CFG's liveness (`machine::build_control_flow` + `compute_liveness`) to
+accept the rewrite when the scratch register is dead on every successor. The destination must be
+untouched between the producer and the copy, and the producer must be a three-operand integer
+operation — the two constraints together are what keeps an earlier value of the destination from
+being observed. It runs at `-O2` and `-Os`; `-O1` keeps its historical text.
 
 **KR16 store/load forwarding (`forward_kr16_store_loads`).** On the 64 KiB target every `-O1`-shaped
 value can cost a store and a reload. When `ST [SP+k],Rd` (or `STB`) is followed by `LD Rd,[SP+k]`
 (or `LDB`) of the same width with only `.Ldbg` line labels or the IR-entry `.entry` label between
 them — labels nothing branches to — the reload is removed. A different destination register is left
-alone: replacing the load with a `MOV` would cost the same two bytes.
-
-KR216 and KR232 run `-O2`'s pipeline unchanged. Their addressing makes a larger caller frame widen
-an address encoding, so relocating a body into the caller can cost bytes even at one call site; a
-fixture sweep measured growth on two files per target (`aggregate_arguments.cpp` +39 and
-`longlong_arith.c` +31 on KR216; `aggregate_arguments.cpp` +1 and `copy_constructor_only.cpp` +15 on
-KR232). A frame-size-aware budget would be needed to make the size policy safe there.
+alone: replacing the load with a `MOV` would cost the same two bytes. It runs at `-Os` only:
+enabling it at `-O2` was measured and it removes 114 bytes from `copy_constructor_only.cpp`'s
+non-inlined text and fewer from the `-Os` form, making `-Os` four bytes larger than `-O2` there.
 
 ### 14.2 Measurements
 
@@ -702,31 +721,58 @@ Text bytes are the sum of the KRO object's `text` sections, read from `krc -c --
 
 | Set | `-O1` | `-O2` | `-Os` | `-Os` vs `-O2` |
 |---|---:|---:|---:|---:|
-| KR32 corpus, 22 executable files (`tier1/*.c`, `tier2/*.c`, `tier2/*.cpp`) | 37,996 | 33,764 | 33,640 | **−124 (−0.37%)** |
-| `targets/kr32/runtime/libc.c` | 89,916 | 82,644 | 82,412 | **−232 (−0.28%)** |
-| `targets/kr16/runtime/libc.c` | 17,834 | 17,146 | 15,738 | **−1,408 (−8.21%)** |
-| `targets/kr216/runtime/libc.c` | 31,808 | 31,788 | 31,788 | 0 |
-| `targets/kr232/runtime/libc_full.c` | 86,638 | 86,495 | 86,495 | 0 |
-| `tests/fixtures/c/os_size.c` (the policy fixture) | 572 | 448 | 292 | **−156 (−34.8%)** |
-| `tests/fixtures/c/os_size.cpp` (the C++ policy fixture) | 760 | 640 | 492 | **−148 (−23.1%)** |
+| KR32 corpus, 22 executable files (`tier1/*.c`, `tier2/*.cpp`) | 37,996 | 33,704 | 33,704 | 0 |
+| KR32 `targets/kr32/runtime/libc.c` | 89,916 | 82,412 | 82,412 | 0 |
+| KR16 corpus, 20 files | 30,712 | 28,956 | 25,674 | **−3,282** |
+| KR16 `targets/kr16/runtime/libc.c` | 17,834 | 17,146 | 15,738 | **−1,408** |
+| KR216 corpus, 21 files | 33,554 | 33,466 | 33,466 | 0 |
+| KR216 `targets/kr216/runtime/libc.c` | 31,808 | 31,788 | 31,788 | 0 |
+| KR232 corpus, 21 files | 34,687 | 34,615 | 34,615 | 0 |
+| KR232 `targets/kr232/runtime/libc_full.c` | 86,620 | 86,477 | 86,477 | 0 |
+| `tests/fixtures/c/os_size.c` (KR32) | 572 | 428 | 292 | **−136** |
+| `tests/fixtures/c/os_size.cpp` (KR32) | 760 | 628 | 492 | **−136** |
+| `os_size.c` as a KR16 object | 292 | 256 | 162 | **−94** |
+| `os_size.cpp` as a KR16 object | 398 | 370 | 266 | **−104** |
+| `os_size_frame.c` (KR32 / KR16 / KR216 / KR232) | 852 / 532 / 623 / 643 | 560 / 442 / 619 / 638 | 512 / 378 / 536 / 629 | **−48 / −64 / −83 / −9** |
 
-No measured file is larger at `-Os` than at `-O2`. The corpus delta is entirely the KR32
-producer-move coalescing (ten files change; the largest is `balanced-tree.cpp`, −48 bytes), because
-no corpus file is a `static` multi-call-site leaf — the inlining policy is what the two fixture
-files exercise, and `os_size.c`/`os_size.cpp` are −34.8% and −23.1%. The KR16 runtime is the
-store/load forwarding: 419 reloads in `kr16/libc.c` disappear and no instruction is added. KR216 and
-KR232 are identical by design, as §14.1 explains.
+The KR32 `-O2` column is lower than the original size-tier measurement because the producer-move
+removal now runs at `-O2` too: it removes 1,356 bytes over the fixture sweep on 185 files and grows
+none, and 124 bytes from the KR32 corpus. KR16's `-Os` delta is the store/load forwarding, which
+stays `-Os`-only; the KR16 corpus delta of −3,282 is that forwarding, not inlining, and the
+inlining policy contributes six smaller files there.
 
-A fixture sweep over `tests/fixtures/c` (573 files that compile as one unit for KR32, 501 for KR16,
-533 for KR232 and 540 for KR216) is the wider check: on KR32 180 files are smaller and 393 equal, on
-KR16 463 smaller and 38 equal, and on KR232 and KR216 none differ. No file on any target grows.
+The frame-aware budget is what lets the KR216/KR232 rows stay at zero rather than grow. With the
+size policy enabled but no frame pricing, the fixture sweep grows `aggregate_arguments.cpp` by 39
+bytes (4,400 → 4,439) and `longlong_arith.c` by 31 (2,495 → 2,526) on KR216, and
+`aggregate_arguments.cpp` by 1 and `copy_constructor_only.cpp` by 18 on KR232; with the model they
+are equal. The policy's accepted inlines there are three files on KR216 (`kr16_arguments.c` −41,
+`os_size_frame.c` −83, `thread_local_storage.c` −13) and two on KR232 (`os_size_frame.c` −9,
+`thread_local_storage.c` −9). The model refuses four inlines the unpriced budget accepted on KR216
+(`copy_constructor_only.cpp` −17 and `side_effects_once.c` −36 shrank the file) because it cannot
+prove the caller's frame stays direct; that costs bytes but is what makes the no-growth claim hold.
 
-The two policy fixtures run at every level. `krc_link_os_size_{o0,o1,o2,os}` /
+A fixture sweep over `tests/fixtures/c` is the wider check: at this revision 586 files compile as
+one unit for KR32, 510 for KR16, 563 for KR216 and 546 for KR232, and `-Os` grows no file on any
+target. KR32 has 8 files smaller and 578 equal (`-O2` 294,516 → `-Os` 293,900 bytes), KR16 472
+smaller and 38 equal (176,360 → 161,830), KR216 3 smaller and 560 equal (237,648 → 237,511), KR232
+2 smaller and 544 equal (243,451 → 243,433). No corpus file or runtime changes on KR216 or KR232.
+
+The fixture sweep is also the evidence for the budget's constants (D-058): raising the
+single-call-site cap from 64 to 256 changes no file, lowering it to 12 loses 204 bytes on KR32 and
+38 on KR16; moving the 8-site limit to 4 or 32 changes no file; halving the per-op charges and
+raising the frame floor to 8 each accept an inline that grows `thread_local_storage.c` on KR16, so
+the charges and the six-instruction floor stay; lowering the floor to 3 loses 272 bytes on KR32 and
+142 on KR16. The floor is three on KR216/KR232 because that is their ENTER/LEAVE/RET prologue, and
+measuring the accepted inlines there with it produces the same files and bytes.
+
+The size fixtures run at every level. `krc_link_os_size_{o0,o1,o2,os}` /
 `krc_run_os_size_{o0,o1,o2,os}` execute the C fixture at all four, `krc_link/run_os_size_cpp_{o2,os}`
 run the C++ one at the two compared levels, `krc_kr16_os_size_image`/`krc_run_kr16_os_size` run the
 C fixture as a KR16 image at `-Os`, `krc_os_size_kr216`/`krc_os_size_kr232` pin "not larger" on the
-targets where the policy is off, `krc_determinism_os_object` builds the fixture twice at `-Os`, and
-`krc_optimization_levels` asserts that `-Os` is deterministic and is not the `-O1` text.
+targets whose frame-aware budget refuses the growing fixtures, `krc_os_size_kr216_frames`/
+`krc_os_size_kr232_frames` pin a strictly smaller `os_size_frame.c` there, `krc_determinism_os_object`
+builds the fixture twice at `-Os`, and `krc_optimization_levels` asserts that `-Os` is
+deterministic and is not the `-O1` text.
 
 Reproduction, from the repository root with a configured Windows debug build:
 
@@ -740,21 +786,21 @@ foreach ($level in "-O2", "-Os") {
 
 ### 14.3 What the tier does not do
 
-- **The budget is a set of bounds, not a proof.** The no-growth claim rests on `body_cost` being an
-  upper bound on a cloned instruction's expansion and on six instructions being a lower bound on a
-  frame. A backend change that makes an IR instruction expand further than its charge, or a prologue
-  shorter than six instructions, would invalidate it; the constants live in `src/ir/inline.cpp` for
-  that reason.
-- **The thresholds are untuned.** The single-call-site body cap, the call-site count cap and the
-  frame floor were chosen conservatively. No attempt was made to find the smallest text they allow,
-  and the measured corpus does not exercise the multi-site budget at all — the two new fixtures do.
-  The budget also prices instructions only, not frame growth; that is why the tier is off on the two
-  targets whose addressing widens with the frame.
-- **The two peepholes do not run at `-O2`.** They remove bytes there too, but that changes `-O2`'s
-  emitted text, which D-057 keeps frozen until the change is measured on its own.
-- **No size policy for KR216 or KR232.** Their pipelines already forward some frame traffic at every
-  level, and the IR inliner is not size-safe there: a larger caller frame widens an address encoding,
-  and the fixture sweep measures growth on two files per target. `-Os` runs `-O2`'s pipeline on those
-  targets until a frame-size-aware budget exists.
+- **The budget is a set of bounds, not a byte-level proof.** The no-growth claim rests on
+  `body_cost` being an upper bound on a cloned instruction's expansion, on `frame_floor` being a
+  lower bound on the removed prologue/epilogue, and on the frame model's slot estimate being an
+  upper bound on the caller's growth. A backend change that makes an IR instruction expand further
+  than its charge, a prologue shorter than the floor, or a caller frame that the model under-counts
+  would invalidate it. The constants live in `src/ir/inline.cpp` and the frame facts in the target
+  backends (`inline_slot_bytes`, `kDirectFrameLimit`) for that reason.
+- **The frame-aware half is conservative by construction.** It refuses an inline whenever a
+  caller's frame could cross the direct displacement, without computing which access would actually
+  widen. On KR216 and KR232 that gives up shrink on files where the inline would in fact have been
+  safe (`copy_constructor_only.cpp` and `side_effects_once.c` on KR216 are the measured cases).
+- **The budget is a one-sided test on a caller's *existing* IR.** It cannot see a later inline that
+  grows the same caller; each decision is re-checked against the frame as it stands, so a sequence
+  of accepted inlines is safe, but the result is not the smallest text the model could allow.
+- **The two peepholes do not run at `-O1`.** `-O1` keeps its historical text; the KR32 producer-move
+  removal runs at `-O2` and `-Os`, the KR16 store/load forwarding at `-Os` only.
 - **It is not a size-optimising allocator.** Register-pressure-aware inlining, spill minimisation
   and byte-oriented encoding selection are the R1/machine-IR work of §7, not this tier.
