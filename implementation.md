@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T00:40:00-08:00 — cleanup semantics, noexcept, goto and copy-detection gate (Windows + Linux), family gate and ARM64
+Revision: ad716f0 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1080/1080
+windows-msvc-release  PASS 1080/1080
+linux-gcc-debug       PASS 793/793
+linux-gcc-release     PASS krc_tests 404/404  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 793/793
+linux-sanitize        PASS 793/793
+family gate           PASS 20/20  (krcompiler debug+release 1080, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1079/1079 — the KR216 executed row is not registered there because no kr216 emulator is resolved; krc_tests 5,935 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: cross-host builds passing absolute paths or compiling header-derived code (the compile-time build-root remap is in progress as priority 5/13); executed rows from a clean snapshot
+
+This gate covers the ADR 0027 catch-pad base fix, ADR 0068 implicit noexcept with terminate, goto exit cleanups, and in-class copy-constructor detection. The family gate first surfaced a KR216 guest regression in the earlier ABI batch; this batch ran clean on the first family pass. Counts differ as before: the Linux mirror has no VM binaries, and BitWhiz lacks the conditional KR216 emulator row. The outstanding follow-up from this batch is an explicit member copy-initialiser (`Outer(const Outer& o) : inner(o.inner)`) failing IR verification with `call argument type mismatch`, recorded in the tracker but not fixed.
+
+
 2026-11-29T22:40:00-08:00 — by-value aggregate ABI and KDBG v1.2 gate (Windows + Linux), family gate and ARM64
 Revision: 70886d6 (the gated tree; this record commit follows it)
 
