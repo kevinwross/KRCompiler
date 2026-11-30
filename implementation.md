@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T06:30:00-08:00 — determinism, dump-name and inliner-reference gate (Windows + Linux), family gate and ARM64
+Revision: 5410732 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1139/1139
+windows-msvc-release  PASS 1139/1139
+linux-gcc-debug       PASS 837/837
+linux-gcc-release     PASS krc_tests 430/430  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 837/837
+linux-sanitize        PASS 837/837
+family gate           PASS 20/20  (krcompiler debug+release 1139, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1138/1138 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,044 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: clean-snapshot executed rows; function-pointer noexcept targets remain documented as not enforced
+
+This gate covers priorities 15, 16 and 17: the repeat-compile nondeterminism root cause (ASLR-dependent iteration of pointer-keyed IRGen containers) with nine separate-process determinism rows, source-qualified `--dump-ir` clone names with a row that fails on empty names, and the `-O2` inliner counting a global-initializer reference so it cannot clear a vtable-named function, with IR-level and compile-and-run rows. The work also found two pre-existing KR232 code-generation defects (virtual-destructor `delete` returning 2, and a no-capture lambda called through its function pointer trapping at address 0), which are priorities 18 and 19 and are being fixed next.
+
+
 2026-11-30T05:20:00-08:00 — sysroot/header remap and build-tree identity gate (Windows + Linux), family gate and ARM64
 Revision: 40032b2 (the gated tree; this record commit follows it)
 
