@@ -1454,7 +1454,7 @@ The C++ front end and the runtime/libc port are the two largest work packages. T
 14. **Symbol format text/JSON schema.** Confirm the canonical dump is the tooling contract.
 15. **Host ARM64 CI.** Required at v1.0 or later?
 16. **Third-party test suites.** Are c-testsuite/libc++ tests acceptable as test-only dependencies, given the “own tools” goal?
-17. **KDBG portable source paths.** Resolved by [ADR 0020](docs/decisions/0020-kdbg-source-path-policy.md): KDBG v1 keeps its layout, and `krld --source-root=DIR` emits `/`-separated relative paths for sources under `DIR`. A source-root table and v1.1 path-remap record are deferred; no v1.1 table is currently planned.
+17. **KDBG portable source paths.** Resolved by [ADR 0020](docs/decisions/0020-kdbg-source-path-policy.md): KDBG v1 keeps its layout, `krld --source-root=DIR` emits `/`-separated relative paths for sources under `DIR`, and the ADR's 2026-11-30 amendment adds the compile-time `krc --source-root=DIR` rewrite that makes the object itself independent of the absolute build root. A source-root table and v1.1 path-remap record are deferred; no v1.1 table is currently planned, and paths outside the compile root (the sysroot, external headers) are not yet remapped.
 
 ---
 

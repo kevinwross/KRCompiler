@@ -719,6 +719,7 @@ krc image [options] objects... -o image
 | `-o FILE` | Output path |
 | `-I DIR`, `-IDIR` | Add an include directory, before the sysroot |
 | `--sysroot DIR`, `--sysroot=DIR` | Replace the target sysroot |
+| `--source-root DIR`, `--source-root=DIR` | Record debug source paths relative to `DIR`, which must be absolute. Only absolute paths under `DIR` are rewritten, before the debug data and generated assembly exist, so the object does not depend on where it was built. Relative inputs are unchanged; a relative root or an absolute input outside `DIR` is refused |
 | `-l [FILE]`, `--listing=FILE` | Write a listing; the default name derives from the output name or the source. A bare `-l` consumes the next argument only when it ends in `.lst`; use `--listing=FILE` for any other name |
 | `--dump-symbols FILE` | Decode KDBG from a `.kr32`, `.kr16`, `.kr216`, or `.kr232` image |
 | `--json` | JSON output for `--dump-symbols` |
@@ -748,7 +749,7 @@ krc image [options] objects... -o image
 | `--entry=NAME` | Entry symbol (default `_start`) |
 | `--base=ADDR` | Image base; decimal or `0x` hex, and `0` uses the target's default |
 | `--flat` | Write a raw image instead of a container |
-| `--source-root=DIR` | Store debug source paths relative to `DIR` |
+| `--source-root=DIR` | At link time, rewrite debug source paths that are still absolute under `DIR`; paths the compiler already made relative are left alone |
 | `--map=FILE` | Write the deterministic map |
 | `--sym=FILE` | Write the KR32 symbol sidecar |
 | `-l [FILE]`, `--listing=FILE` | Write a linked listing |
@@ -780,7 +781,7 @@ krld [options] objects... -o image
 | `--map=FILE`, `--map FILE` | Write the deterministic image map |
 | `--sym=FILE`, `--sym FILE` | Write the KR32 symbol sidecar |
 | `--layout=FILE` | Place named sections from `NAME ADDRESS` lines |
-| `--source-root=DIR` | Emit debug source paths relative to `DIR` |
+| `--source-root=DIR` | Rewrite debug source paths that are still absolute under `DIR`; a path already made relative by `krc --source-root` is left alone |
 | `--print-size` | Print each section's address, size, and alignment |
 | `--gc-sections` | Drop named `.text.<name>` sections the entry cannot reach |
 
@@ -852,9 +853,28 @@ function a stop is in or change the line a pc belongs to. Debug at `-O0` or `-O1
 until a location producer exists (ADR 0052).
 
 The same inputs produce byte-identical objects and images. There are no
-timestamps in the output; recorded source paths are the ones passed to `krc`,
-optionally rewritten by `--source-root` at link time. A build without `-O` and
-one with `-O1` are byte-identical; `-O0` changes instructions, not the ABI.
+timestamps in the output. Recorded source paths are the ones passed to `krc`,
+rewritten to `/`-separated paths relative to `--source-root` when that option
+names their absolute prefix: at compile time the rewrite happens before the
+debug data and the generated assembly exist, so an object built under one
+absolute root is identical to the same source built under another. A build that
+passes relative paths already records portable paths, and
+`--source-root` has nothing to rewrite there. The link-time rewrite acts on
+records the compiler left absolute, which is what keeps a link of objects built
+without the option portable; passing the same root at both stages changes
+nothing on the second pass. A build without `-O` and one with `-O1` are
+byte-identical; `-O0` changes instructions, not the ABI.
+
+```powershell
+# The same source compiles to the same object from two different checkouts.
+& $krc -c C:\work\checkout-a\src\prog.c --source-root=C:\work\checkout-a -o prog-a.kro
+& $krc -c C:\work\checkout-b\src\prog.c --source-root=C:\work\checkout-b -o prog-b.kro
+# prog-a.kro and prog-b.kro are byte-identical; both record src/prog.c.
+```
+
+A header resolved through an absolute sysroot outside the root keeps its
+recorded path, so objects whose code comes from headers are not yet portable
+across hosts; remapping the sysroot is a separate decision (ADR 0020).
 
 ### Listings and maps
 
@@ -898,8 +918,8 @@ A missing file input is reported before compilation:
   source or in a wrapper header. (The library API has a `defines` field; the
   `krc` command line does not expose it.)
 - **No `-g`.** Debug information is always produced and always linked; there is
-  no level to turn it off. `--source-root` and `--dump-symbols` are the controls
-  that exist.
+  no level to turn it off. `--source-root` (at compile or link time) and
+  `--dump-symbols` are the controls that exist.
 - **No library search path.** `-L` and a library `-l` do not exist; every runtime
   object is named on the link line. (`krc -l` is a listing request, not a
   library.) `krld` reads KRO archives if one is given, but the toolchain ships no

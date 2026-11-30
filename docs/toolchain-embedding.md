@@ -112,7 +112,7 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 | `entry` | empty selects `main` |
 | `include_paths`, `defines` | passed to the preprocessor; a define is `NAME` or `NAME=VALUE` |
 | `source_name` | the debug name recorded for the translation unit |
-| `source_root` | applied by the linker's debug source-path rewrite |
+| `source_root` | rewrite recorded source paths (ADR 0020). `compile`/`build` apply it to the debug bridge, the generated assembly and `source_name`, and require an absolute directory; `link` applies it to the bridge records it merges and accepts a relative root. A relative path is never rewritten, so passing the same root at both stages is idempotent |
 | `gc_sections` | drop sections the entry symbol cannot reach, at `.text.<name>` granularity |
 | `section_addresses` | `NAME`/`ADDRESS` placements, as a `krld` layout file holds |
 | `far_calls` | KR232: emit the wide call form for a large runtime |

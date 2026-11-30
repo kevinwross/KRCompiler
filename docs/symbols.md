@@ -344,11 +344,26 @@ supported source-level debug level for those targets until a location producer
 exists, because inlining and reordering can remove the function a stop is in and
 change which line a pc belongs to; debug them at `-O0` or `-O1`.
 
-Source paths are copied from the `.debug_info` bridge. `krld
---source-root=DIR` rewrites paths under `DIR` to `/`-separated paths relative to
-`DIR` before writing KDBG; paths outside `DIR` are left unchanged. Passing the
-project root keeps repository sources portable. Without the option the recorded
-paths are unchanged.
+Source paths are copied from the `.debug_info` bridge. Two rewrites apply the
+same rule — an absolute path under the root becomes a `/`-separated path
+relative to it, every other path is left unchanged:
+
+- `krc --source-root=DIR` at compile time rewrites the path the compiler
+  records, before the bridge and the generated assembly are written, so the
+  object itself is independent of the absolute root; the option must name an
+  absolute directory there. With no option the recorded path is what the
+  command line named.
+- `krld --source-root=DIR` (and `krc image --source-root=DIR`) rewrites the
+  bridge records the linker merges before writing KDBG. It now rewrites only
+  records that are still absolute, so a path the compiler already made relative
+  is not rewritten a second time.
+
+Passing the project root at compile time keeps repository sources portable and
+makes two builds from different absolute roots produce identical objects;
+passing it at link time does the same for an image linked from objects that were
+compiled without it. A path outside the root — typically a header resolved
+through an absolute sysroot — keeps its recorded form and remains
+host-dependent.
 
 ## Tooling
 
