@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T05:20:00-08:00 — sysroot/header remap and build-tree identity gate (Windows + Linux), family gate and ARM64
+Revision: 40032b2 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1125/1125
+windows-msvc-release  PASS 1125/1125
+linux-gcc-debug       PASS 825/825
+linux-gcc-release     PASS krc_tests 427/427  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 825/825
+linux-sanitize        PASS 825/825
+family gate           PASS 20/20  (krcompiler debug+release 1125, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1124/1124 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,035 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: headers under an absolute root no map covers (external -I trees, unmapped sysroots); __FILE__ and diagnostics keep physical paths by decision; function-pointer noexcept targets remain documented as not enforced; clean-snapshot executed rows
+
+This gate covers ADR 0020's second amendment: --root-map maps sysroot and external-header roots to stable tokens, the build passes it for the staged KR32/KR16 runtimes and KR232 packages behind KRC_BUILD_PATH_REMAP/KRC_SYSROOT_TOKEN, and the staged runtimes, header-derived objects and linked images are byte-identical between Windows and WSL. Shipped runtime bytes legitimately change (recorded path strings and label hashes only; instructions/layout/relocations/ABI unchanged), and KRC_BUILD_PATH_REMAP=OFF restores the old command lines. The work also found more pre-existing repeat-compile nondeterminism (std_array.cpp, class_template_signature.cpp with no options), folded into priority 15.
+
+
 2026-11-30T05:09:41-08:00 — sysroot/header remap and cross-host build gate (Windows host; targeted WSL comparison)
 Revision: 901ee10 plus the uncommitted priority-13 working tree (no commit made)
 
