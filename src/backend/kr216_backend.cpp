@@ -1907,6 +1907,36 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         if (!debug_variable_names.insert(function.name + "." + parameter->name).second) {
             continue;
         }
+        // A by-value record parameter's hidden pointer is spilled by IRGen to a
+        // `<parameter>.indirect` slot; record it as an indirect variable (v1.2,
+        // ADR 0067) so the debugger dereferences the slot and shows the live
+        // object. The marker distinguishes it from an ordinary pointer parameter.
+        const ir::Instruction* indirect_home = nullptr;
+        for (const auto& block : function.blocks) {
+            for (const auto& member : block->instructions) {
+                if (member && member->opcode == ir::Opcode::Alloca &&
+                    member->allocated_type == parameter->type &&
+                    member->name == parameter->name + ".indirect") {
+                    indirect_home = member.get();
+                }
+            }
+        }
+        if (indirect_home != nullptr && indirect_home->allocated_type->element) {
+            const auto home = layout.allocas.find(indirect_home);
+            const auto element = indirect_home->allocated_type->element;
+            if (home != layout.allocas.end()) {
+                add_debug_type(element);
+                debug_info_ += "I " + display_name + " " + parameter->name + " " +
+                               std::to_string(frame_offset(home->second)) + " " +
+                               debug_type_name(element) + " " +
+                               std::to_string(type_size(element)) +
+                               std::string(1, '\0');
+                debug_info_ += "W " + display_name + " " + parameter->name +
+                               " param " + display_name + " 0x0" +
+                               std::string(1, '\0');
+                continue;
+            }
+        }
         add_debug_type(parameter->type);
         debug_info_ += "V " + display_name + " " + parameter->name + " " +
                        std::to_string(frame_offset(found->second)) + " " +

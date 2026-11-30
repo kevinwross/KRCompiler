@@ -888,6 +888,13 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
             stream >> variable.function >> variable.name >> variable.offset >>
                 variable.type >> variable.size;
             kdbg.variables.push_back(std::move(variable));
+        } else if (tag == "I") {
+            // v1.2: the frame slot holds the address of the object. Payload shape
+            // matches V; the record's tag is what makes an older reader skip it.
+            debug::KdbgVariable variable;
+            stream >> variable.function >> variable.name >> variable.offset >>
+                variable.type >> variable.size;
+            kdbg.indirect_variables.push_back(std::move(variable));
         } else if (tag == "T") {
             std::string name;
             std::uint32_t size = 0;
@@ -1036,6 +1043,19 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
         }
         kdbg.variables = std::move(variables);
 
+        // v1.2 indirect variables are deduplicated on the same key: a weak
+        // function's losing copy contributes another row for the same source
+        // variable.
+        std::vector<debug::KdbgVariable> indirect;
+        indirect.reserve(kdbg.indirect_variables.size());
+        for (debug::KdbgVariable& variable : kdbg.indirect_variables) {
+            if (!seen.emplace(variable.function, variable.name).second) {
+                continue;
+            }
+            indirect.push_back(std::move(variable));
+        }
+        kdbg.indirect_variables = std::move(indirect);
+
         std::set<std::pair<std::string, std::string>> seen_info;
         std::vector<debug::KdbgVarInfo> variable_info;
         variable_info.reserve(kdbg.variable_info.size());
@@ -1075,6 +1095,11 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
                                        line.address < function.end;
                             });
     });
+
+    // A payload that carries a v1.2 record declares minor 2; one that does not
+    // stays v1.1 so a consumer that requires only v1.1 records is not told
+    // "newer KDBG" for an image that has none of the new records.
+    kdbg.minor_version = kdbg.indirect_variables.empty() ? 1 : 2;
 
     const auto bytes = debug::encode_kdbg(kdbg);
     LinkedSection section;

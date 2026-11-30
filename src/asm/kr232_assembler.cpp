@@ -135,6 +135,11 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     std::vector<Fixup> fixups;
     std::vector<std::string> type_records;
     std::vector<std::string> variable_records;
+    // v1.2 indirect records: `I <function> <name> <offset> <type> <size>`, where
+    // the slot at `offset` holds the object's address. Kept separate from
+    // `variable_records` so every `V` keeps its position and the new letter is
+    // emitted after them, where a parser that knows only the old letters skips it.
+    std::vector<std::string> indirect_variable_records;
     std::vector<std::string> varinfo_records;
     std::map<std::string, std::pair<std::string, std::uint32_t>> global_records;
     // `.debug_scope` names labels that are resolved once every label is placed, so
@@ -244,6 +249,12 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         // means is the backend's contract with the debugger.
         if (line.rfind(".debug_var ", 0) == 0) {
             variable_records.push_back("V " + trim(line.substr(11)));
+            continue;
+        }
+        // `I <function> <name> <offset> <type> <size>`: a variable whose frame
+        // slot holds the address of the object (v1.2, ADR 0067). Same shape as V.
+        if (line.rfind(".debug_var_indirect ", 0) == 0) {
+            indirect_variable_records.push_back("I " + trim(line.substr(20)));
             continue;
         }
         // `W <function> <name> <kind> <scope> <flags>`: parameter/local kinds and
@@ -827,6 +838,9 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         emit(record);
     }
     for (const std::string& record : variable_records) {
+        emit(record);
+    }
+    for (const std::string& record : indirect_variable_records) {
         emit(record);
     }
     // G for every `.debug_global` definition, whatever its linkage. The record's

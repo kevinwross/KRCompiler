@@ -83,6 +83,27 @@ bool decode_as_v1(std::span<const std::uint8_t> data, V1Counts& counts) {
     return true;
 }
 
+const krc::debug::KdbgVarInfo* find_varinfo(const krc::debug::KdbgImage& image,
+                                            const std::string& function,
+                                            const std::string& name) {
+    for (const auto& info : image.variable_info) {
+        if (info.function == function && info.name == name) {
+            return &info;
+        }
+    }
+    return nullptr;
+}
+
+const krc::debug::KdbgType* find_type(const krc::debug::KdbgImage& image,
+                                      const std::string& name) {
+    for (const auto& type : image.types) {
+        if (type.name == name) {
+            return &type;
+        }
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 TEST_CASE("KDBG v1.1 round-trips locations, scopes, flags, base, arrays and refs") {
@@ -242,7 +263,7 @@ TEST_CASE("A v1 reader skips a v1.1 payload without an error") {
 
 TEST_CASE("A newer minor is reported rather than guessed") {
     krc::debug::KdbgImage image;
-    image.minor_version = 2;
+    image.minor_version = 3;
     const auto bytes = krc::debug::encode_kdbg(image);
     krc::debug::KdbgImage decoded;
     std::string error;
@@ -393,4 +414,156 @@ TEST_CASE("A compiled derived class carries its base and arrays carry elements")
     REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(kex.image, kex_image, error),
                     error);
     CHECK_EQ(kex_image.target_id, 2);
+}
+
+TEST_CASE("KDBG v1.2 round-trips indirect variable records") {
+    // A by-value aggregate parameter is a hidden pointer slot (ADR 0066): the
+    // v1.2 record says "read the pointer at this frame offset, then read the
+    // object". The payload shape is Variable's; the tag and minor are new.
+    krc::debug::KdbgImage image;
+    image.minor_version = 2;
+    image.pointer_width = 4;
+    image.variables.push_back({"f", "direct", 8, 4, "i32"});
+    image.indirect_variables.push_back({"f", "v", 12, 8, "Vec"});
+    image.variable_info.push_back(
+        {"f", "v", krc::debug::KdbgVariableKind::Parameter, 0, "f"});
+    krc::debug::KdbgType vec;
+    vec.name = "Vec";
+    vec.size = 8;
+    vec.kind = "struct";
+    vec.members.push_back({"x", 0, 4, "i32"});
+    vec.members.push_back({"y", 4, 4, "i32"});
+    image.types.push_back(vec);
+
+    const auto bytes = krc::debug::encode_kdbg(image);
+    krc::debug::KdbgImage decoded;
+    std::string error;
+    REQUIRE_MESSAGE(krc::debug::decode_kdbg(bytes, decoded, error), error);
+    CHECK_EQ(decoded.minor_version, 2);
+    REQUIRE_EQ(decoded.variables.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(decoded.variables[0].name, std::string("direct"));
+    REQUIRE_EQ(decoded.indirect_variables.size(), static_cast<std::size_t>(1));
+    const auto& variable = decoded.indirect_variables[0];
+    CHECK_EQ(variable.function, std::string("f"));
+    CHECK_EQ(variable.name, std::string("v"));
+    CHECK_EQ(variable.offset, 12u);
+    CHECK_EQ(variable.size, 8u);
+    CHECK_EQ(variable.type, std::string("Vec"));
+    CHECK_EQ(decoded.variable_info[0].kind,
+             krc::debug::KdbgVariableKind::Parameter);
+
+    std::string feature_error;
+    CHECK(krc::debug::require_kdbg_feature(
+        decoded, krc::debug::KdbgFeature::IndirectVariables, feature_error));
+    const auto text = krc::debug::dump_kdbg_text(decoded);
+    CHECK(text.find("variable-indirect f.v offset=12 type=Vec size=8") !=
+          std::string::npos);
+    const auto json = krc::debug::dump_kdbg_json(decoded);
+    CHECK(json.find("\"indirectVariables\":[{\"function\":\"f\",\"name\":\"v\"") !=
+          std::string::npos);
+}
+
+TEST_CASE("A v1.1 reader skips a v1.2 payload without an error") {
+    krc::debug::KdbgImage image;
+    image.minor_version = 2;
+    image.sources.push_back({0, "new.c"});
+    image.variables.push_back({"f", "direct", 8, 4, "i32"});
+    image.indirect_variables.push_back({"f", "v", 12, 8, "Vec"});
+    const auto bytes = krc::debug::encode_kdbg(image);
+
+    V1Counts counts;
+    REQUIRE_MESSAGE(decode_as_v1(bytes, counts), "v1 reader rejected the payload");
+    // The indirect record is an unknown tag to a v1 reader: skipped, never
+    // misread as a direct variable or as the pointer's bytes.
+    CHECK_EQ(counts.variables, static_cast<std::size_t>(1));
+    CHECK_EQ(counts.sources, static_cast<std::size_t>(1));
+}
+
+TEST_CASE("A v1.1 payload predates indirect variables and says so") {
+    krc::debug::KdbgImage image;
+    image.minor_version = 1;
+    image.variables.push_back({"f", "direct", 8, 4, "i32"});
+    const auto bytes = krc::debug::encode_kdbg(image);
+    krc::debug::KdbgImage decoded;
+    std::string error;
+    REQUIRE_MESSAGE(krc::debug::decode_kdbg(bytes, decoded, error), error);
+    std::string feature_error;
+    CHECK_FALSE(krc::debug::require_kdbg_feature(
+        decoded, krc::debug::KdbgFeature::IndirectVariables, feature_error));
+    CHECK(feature_error.find("predates") != std::string::npos);
+    CHECK(feature_error.find("indirect-variable") != std::string::npos);
+}
+
+TEST_CASE("An image that carries no indirect record stays v1.1") {
+    // Emitting v1.2 for every image would make a v1.1 consumer report "newer
+    // KDBG" for a payload with none of the new records.
+    krc::debug::KdbgImage image;
+    image.variables.push_back({"f", "direct", 8, 4, "i32"});
+    const auto bytes = krc::debug::encode_kdbg(image);
+    krc::debug::KdbgImage decoded;
+    std::string error;
+    REQUIRE_MESSAGE(krc::debug::decode_kdbg(bytes, decoded, error), error);
+    CHECK_EQ(decoded.minor_version, 1);
+}
+
+TEST_CASE("Every target records a by-value aggregate parameter as an indirect variable") {
+    // ADR 0066 passes a record parameter as a hidden pointer with no callee frame
+    // copy; ADR 0067's record lets a debugger dereference the argument slot. The
+    // source is memory class on all targets: KR32 by size (12 bytes), the
+    // MemoryOnly targets by aggregate rule. KR232's container reader is separate
+    // and its copy of this check lives in test_kr232_debug.cpp.
+    const std::string_view text =
+        "struct Vec { int x; int y; int z; };\n"
+        "int sum_vec(Vec v) {\n"
+        "    return v.x + v.y + v.z;\n"
+        "}\n"
+        "int main() {\n"
+        "    Vec local;\n"
+        "    local.x = 1;\n"
+        "    local.y = 2;\n"
+        "    local.z = 3;\n"
+        "    return sum_vec(local);\n"
+        "}\n";
+    const struct {
+        krc::toolchain::Target target;
+        const char* name;
+    } cases[] = {
+        {krc::toolchain::Target::Kr32, "kr32"},
+        {krc::toolchain::Target::Kr16, "kr16"},
+        {krc::toolchain::Target::Kr216, "kr216"},
+    };
+    for (const auto& test : cases) {
+        krc::toolchain::Options options;
+        options.target = test.target;
+        options.cxx = true;
+        options.optimize = 0;
+        std::vector<krc::toolchain::Source> units;
+        units.push_back({"aggregate.cpp", text});
+        const auto built = krc::toolchain::build(units, options);
+        REQUIRE_MESSAGE(built.ok, test.name << ": " << built.error);
+        krc::debug::KdbgImage image;
+        std::string error;
+        REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(built.image, image, error),
+                        test.name << ": " << error);
+        CHECK_EQ(image.minor_version, 2);
+        REQUIRE_MESSAGE(image.indirect_variables.size() == 1, test.name);
+        const auto& variable = image.indirect_variables.front();
+        CHECK_EQ(variable.name, std::string("v"));
+        CHECK_EQ(variable.type, std::string("Vec"));
+        CHECK(variable.size > 0);
+        // A W of kind param joins it to the function scope, and the type table
+        // carries the record's members so a debugger can expand the object.
+        const krc::debug::KdbgVarInfo* info =
+            find_varinfo(image, variable.function, "v");
+        REQUIRE_MESSAGE(info != nullptr, test.name);
+        CHECK(info->kind == krc::debug::KdbgVariableKind::Parameter);
+        const krc::debug::KdbgType* vec = find_type(image, "Vec");
+        REQUIRE_MESSAGE(vec != nullptr, test.name);
+        CHECK_EQ(vec->members.size(), static_cast<std::size_t>(3));
+        std::string feature_error;
+        CHECK_MESSAGE(krc::debug::require_kdbg_feature(
+                          image, krc::debug::KdbgFeature::IndirectVariables,
+                          feature_error),
+                      test.name << ": " << feature_error);
+    }
 }

@@ -1522,6 +1522,43 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
         if (!debug_variable_names.insert(function.name + "." + parameter->name).second) {
             continue;
         }
+        // A by-value record parameter travels as a hidden pointer (ADR 0066) and
+        // IRGen spills that pointer to a compiler-private `<parameter>.indirect`
+        // slot; record it as an indirect variable (v1.2, ADR 0067) so the debugger
+        // dereferences the slot and shows the live object. The marker, not the
+        // pointer type, is what tells this parameter from an ordinary pointer such
+        // as `this`.
+        const ir::Instruction* indirect_home = nullptr;
+        for (const auto& block : function.blocks) {
+            for (const auto& member : block->instructions) {
+                if (member && member->opcode == ir::Opcode::Alloca &&
+                    member->allocated_type == parameter->type &&
+                    member->name == parameter->name + ".indirect") {
+                    indirect_home = member.get();
+                }
+            }
+        }
+        if (indirect_home != nullptr && indirect_home->allocated_type->element) {
+            const auto home = layout.alloca_offsets.find(indirect_home);
+            const auto element = indirect_home->allocated_type->element;
+            std::string size_error;
+            const auto size = size_of(element, size_error);
+            if (home != layout.alloca_offsets.end() && size_error.empty()) {
+                add_debug_type(element);
+                auto element_type = type_to_string(element);
+                element_type.erase(
+                    std::remove(element_type.begin(), element_type.end(), '%'),
+                    element_type.end());
+                std::replace(element_type.begin(), element_type.end(), ' ', '_');
+                debug_info_ += "I " + function.name + " " + parameter->name + " " +
+                               std::to_string(home->second) + " " + element_type +
+                               " " + std::to_string(size) + std::string(1, '\0');
+                debug_info_ += "W " + function.name + " " + parameter->name +
+                               " param " + function.name + " 0x0" +
+                               std::string(1, '\0');
+                continue;
+            }
+        }
         std::string size_error;
         const auto size = size_of(parameter->type, size_error);
         if (!size_error.empty()) {

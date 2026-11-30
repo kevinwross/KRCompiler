@@ -1876,6 +1876,51 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             parameter_names.insert(parameter->name);
         }
         std::unordered_set<std::string> debug_variable_names;
+        // A by-value record parameter travels as a hidden pointer (ADR 0066) and
+        // IRGen spills that pointer to a compiler-private `<parameter>.indirect`
+        // slot; an indirect variable record (v1.2, ADR 0067) lets the debugger
+        // dereference the slot and show the live object. The marker, not the
+        // pointer type, is what tells this parameter from an ordinary pointer such
+        // as `this`.
+        for (const auto& parameter : function->parameters) {
+            const auto* type = parameter->type;
+            if (!type || type->kind != ir::TypeKind::Pointer || !type->element) {
+                continue;
+            }
+            const ir::Instruction* indirect_home = nullptr;
+            for (const auto& block : function->blocks) {
+                for (const auto& member : block->instructions) {
+                    if (member && member->opcode == ir::Opcode::Alloca &&
+                        member->allocated_type == type &&
+                        member->name == parameter->name + ".indirect") {
+                        indirect_home = member.get();
+                    }
+                }
+            }
+            if (indirect_home == nullptr) {
+                continue;
+            }
+            const auto slot = slot_of.find(indirect_home);
+            if (slot == slot_of.end()) {
+                continue;
+            }
+            if (!debug_variable_names.insert(function->name + "." + parameter->name)
+                     .second) {
+                continue;
+            }
+            add_debug_type(type->element);
+            // The home is one pointer word: the same `4 + 4 * slot` displacement
+            // a one-word object uses, with the object's lowest byte in the last
+            // slot of its run (a pointer is one slot).
+            const auto displacement =
+                4u + 4u * static_cast<std::uint32_t>(slot->second);
+            out << ".debug_var_indirect " << name << " " << parameter->name << " "
+                << static_cast<long>(0) - static_cast<long>(displacement) << " "
+                << debug_type_name(type->element) << " " << type_bytes(type->element)
+                << "\n";
+            out << ".debug_varinfo " << name << " " << parameter->name << " param "
+                << name << " 0x0\n";
+        }
         for (const auto& block : function->blocks) {
             for (const auto& instruction : block->instructions) {
                 if (instruction->opcode != ir::Opcode::Alloca ||

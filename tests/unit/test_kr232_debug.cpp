@@ -91,6 +91,27 @@ const krc::debug::KdbgVarInfo* find_varinfo(const krc::debug::KdbgImage& image,
     return nullptr;
 }
 
+const krc::debug::KdbgVariable* find_variable(const krc::debug::KdbgImage& image,
+                                              const std::string& function,
+                                              const std::string& name) {
+    for (const auto& variable : image.variables) {
+        if (variable.function == function && variable.name == name) {
+            return &variable;
+        }
+    }
+    return nullptr;
+}
+
+const krc::debug::KdbgType* find_type(const krc::debug::KdbgImage& image,
+                                      const std::string& name) {
+    for (const auto& type : image.types) {
+        if (type.name == name) {
+            return &type;
+        }
+    }
+    return nullptr;
+}
+
 std::vector<krc::toolchain::Source> one_unit(std::string name, std::string_view text) {
     std::vector<krc::toolchain::Source> units;
     units.push_back(source(std::move(name), text));
@@ -536,4 +557,68 @@ TEST_CASE("kr232 keeps a store to a recorded slot through the -O1 peepholes") {
     const std::string store = "st [r13-" + offset + "]";
     CHECK_MESSAGE(assembly.find(store) != std::string_view::npos,
                   "the V-recorded slot has no store left: " << store);
+}
+
+TEST_CASE("kr232 records a by-value aggregate parameter as an indirect variable") {
+    // A record parameter travels as a hidden pointer (ADR 0066), so the callee has
+    // no frame copy of the record. The argument home slot holds the address, and
+    // the v1.2 `VariableIndirect` record (ADR 0067) tells a debugger to read the
+    // pointer and then show the live object at the address it names. The parameter
+    // keeps its name, record type, members and the function scope from W.
+    const std::string_view text =
+        "struct Vec { int x; int y; };\n"
+        "int sum_vec(Vec v) {\n"
+        "    int total = v.x + v.y;\n"
+        "    return total;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    Vec local;\n"
+        "    local.x = 1;\n"
+        "    local.y = 2;\n"
+        "    return sum_vec(local);\n"
+        "}\n";
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr232;
+    options.cxx = true;
+    options.optimize = 0;
+    const auto built =
+        krc::toolchain::build(one_unit("aggregate_debug.cpp", text), options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    // The payload declares v1.2 because it carries the new record kind.
+    CHECK_EQ(image.minor_version, 2);
+    REQUIRE_EQ(image.indirect_variables.size(), static_cast<std::size_t>(1));
+    const krc::debug::KdbgVariable& parameter = image.indirect_variables.front();
+    CHECK_EQ(parameter.function, std::string("sum_vec"));
+    CHECK_EQ(parameter.name, std::string("v"));
+    CHECK_EQ(parameter.type, std::string("Vec"));
+    CHECK_EQ(parameter.size, 8u);
+    // The record's frame displacement names the argument slot: it is not zero, and
+    // it is the same kind of signed displacement a direct Variable record uses.
+    CHECK(parameter.offset != 0u);
+    const krc::debug::KdbgVarInfo* info = find_varinfo(image, "sum_vec", "v");
+    REQUIRE(info != nullptr);
+    CHECK(info->kind == krc::debug::KdbgVariableKind::Parameter);
+    CHECK_EQ(info->scope, std::string("sum_vec"));
+    // The record type carries its members, so the debugger expands `v` to x and y.
+    const krc::debug::KdbgType* vec = find_type(image, "Vec");
+    REQUIRE(vec != nullptr);
+    CHECK_EQ(vec->size, 8u);
+    REQUIRE_EQ(vec->members.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(vec->members[0].name, std::string("x"));
+    CHECK_EQ(vec->members[1].name, std::string("y"));
+    // The record kind is reported by the feature query, and the dumps name it.
+    std::string feature_error;
+    CHECK(krc::debug::require_kdbg_feature(
+        image, krc::debug::KdbgFeature::IndirectVariables, feature_error));
+    const auto dump = krc::debug::dump_kdbg_text(image);
+    CHECK(dump.find("variable-indirect sum_vec.v") != std::string::npos);
+    CHECK(dump.find("indirectVariables=1") != std::string::npos);
+    const auto json = krc::debug::dump_kdbg_json(image);
+    CHECK(json.find("\"indirectVariables\":[{") != std::string::npos);
+    // The parameter is not also listed as a direct variable: its slot holds the
+    // pointer, not the record bytes.
+    const krc::debug::KdbgVariable* direct = find_variable(image, "sum_vec", "v");
+    CHECK(direct == nullptr);
 }
