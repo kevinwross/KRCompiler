@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T01:40:00-08:00 — compile-time build-root remap gate (Windows + Linux), family gate and ARM64
+Revision: d3c8656 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1087/1087
+windows-msvc-release  PASS 1087/1087
+linux-gcc-debug       PASS 800/800
+linux-gcc-release     PASS krc_tests 406/406  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 800/800
+linux-sanitize        PASS 800/800
+family gate           PASS 20/20  (krcompiler debug+release 1087, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1086/1086 — the conditional KR216 executed row is not registered without an emulator; krc_tests 5,951 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: runtime/header-derived artifacts outside the compile root and the full build tree across hosts (priority 13); clean-snapshot executed rows
+
+This gate covers ADR 0020's compile-time `--source-root` remap, which composes with link-time remapping and makes the same source under different absolute roots produce identical KR32/KR16/KR216/KR232 objects and a KR32 image, verified on Windows and WSL. Sysroot/header paths outside the root, the staged runtimes and the full build tree remain host-dependent until priority 13. The ARM64 compiler suite is one row below Windows for the conditional KR216 emulator row, as on the previous gates.
+
+
 2026-11-30T00:40:00-08:00 — cleanup semantics, noexcept, goto and copy-detection gate (Windows + Linux), family gate and ARM64
 Revision: ad716f0 (the gated tree; this record commit follows it)
 
