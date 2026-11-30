@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-29T22:40:00-08:00 — by-value aggregate ABI and KDBG v1.2 gate (Windows + Linux), family gate and ARM64
+Revision: 70886d6 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1061/1061
+windows-msvc-release  PASS 1061/1061
+linux-gcc-debug       PASS 788/788
+linux-gcc-release     PASS krc_tests 395/395  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 788/788
+linux-sanitize        PASS 788/788
+family gate           PASS 20/20  (krcompiler debug+release 1061, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1060/1060 — the KR216 executed row is not registered there because no kr216 emulator is resolved, so one row fewer than Windows; krc_tests 5,870 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: cross-host builds passing absolute paths or compiling header-derived code (recorded-path policy, ADR 0020); executed rows from a clean snapshot
+
+This gate covers the caller-owns by-value aggregate parameter ABI (ADR 0066/D-055), the template-bound type-name completion (ADR 0035), and KDBG v1.2 indirect parameter locations (ADR 0067/D-056) with the krdbg consumer, regenerated fixtures and re-recorded goldens. The Windows and Linux counts differ because the Linux mirror has no VM binaries; BitWhiz is one row below Windows because the conditional KR216 executed row needs the emulator. The family gate first caught a KR216 guest regression (`guest_cpp_vector_objects`): missing element construction in a template body, root-caused to type names re-derived without bindings and fixed. The krdbg Windows breakpoint golden was re-recorded because it had drifted from the fixture at cff19c3, which re-recorded only the Linux variant.
+
+
 2026-11-29T09:38:00-08:00 — catch-copy conformance gate (Windows + Linux), family gate and ARM64
 Revision: 61e6153 (the gated tree; this record commit follows it)
 
