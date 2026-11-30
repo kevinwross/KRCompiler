@@ -84,6 +84,11 @@ private:
 
     void skip_balanced_parens();
     void skip_attributes();
+    // Consumes a `noexcept` specification at the current token and answers
+    // whether it is the literal `noexcept(false)`. Bare `noexcept` and any other
+    // parenthesised expression answer false: the expression is not evaluated
+    // (ADR 0068 models only the implicit specification and this opt-out).
+    bool parse_noexcept_specifier();
     [[nodiscard]] std::string declarator_name(const AstNode& declarator) const;
     void register_typedefs(const AstNode& specifiers, const AstNode& declaration);
 

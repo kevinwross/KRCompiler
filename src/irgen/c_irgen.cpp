@@ -84,10 +84,17 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
     cleanup_marks_.clear();
     scope_pads_.clear();
     cleanup_pads_.clear();
+    catch_pad_coverages_.clear();
     catch_exit_pads_.clear();
     catch_copy_pads_.clear();
     catch_handlers_.clear();
     current_landing_pad_ = nullptr;
+    // `noexcept.pad` belongs to the function being generated: a synthesized
+    // destructor or constructor built while this body is lowered must not route
+    // its calls into a block of this function (ADR 0068).
+    noexcept_pad_function_ = function;
+    noexcept_pad_ = nullptr;
+    unwinding_cleanup_ = false;
 
     frontend::TypePtr frontend_function_type;
     // A template instance's body is generated from the pattern's AST, so the
@@ -427,6 +434,8 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
     }
 
     labels_.clear();
+    label_states_.clear();
+    pending_gotos_.clear();
     std::function<void(const frontend::AstNode&)> collect_labels =
         [&](const frontend::AstNode& node) {
         if (node.kind == frontend::AstKind::LabelStatement &&
@@ -448,6 +457,21 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
     collect_labels(*body);
 
     emit_statement(*body);
+    // A label is always emitted even when the code before it is unreachable, so
+    // no forward jump should still be waiting. Terminating one anyway keeps the
+    // IR valid rather than leaving a block with no terminator if that ever
+    // changes.
+    for (auto& [target, jumps] : pending_gotos_) {
+        for (auto& jump : jumps) {
+            if (!jump.cleanup) {
+                continue;
+            }
+            builder_.set_insert_point(jump.cleanup);
+            current_landing_pad_ = owned_landing_pad(jump.landing_pad);
+            emit_branch(target);
+        }
+    }
+    pending_gotos_.clear();
     if (!builder_.insert_block()->terminated()) {
         emit_cleanups();
         if (function->type && function->type->return_type &&
@@ -933,20 +957,36 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         break;
     }
     case frontend::AstKind::GotoStatement: {
-        if (!local_cleanups_.empty()) {
-            error(statement.location,
-                  "goto across an active object scope is not supported");
-            break;
-        }
         const auto found = labels_.find(statement.text);
         if (found == labels_.end()) {
             error(statement.location,
                   "goto to undefined label '" + statement.text + "'");
             break;
         }
-        if (!builder_.insert_block()->terminated()) {
-            emit_branch(found->second);
+        if (!builder_.insert_block() || builder_.insert_block()->terminated()) {
+            break;
         }
+        auto* target = found->second;
+        const auto known = label_states_.find(target);
+        if (known != label_states_.end() && known->second.emitted) {
+            // A backward jump knows where the label stands: run the destructors
+            // and end the catches of every scope it leaves, then branch.
+            emit_exit_cleanups(local_cleanups_, known->second.mark,
+                               catch_handlers_, known->second.handler_depth);
+            emit_branch(target);
+            break;
+        }
+        // A forward jump's target mark is only known when the label is emitted,
+        // so the jump branches through a block filled in then.
+        PendingGoto pending;
+        pending.cleanup = current_function_->add_block("goto.cleanup");
+        pending.cleanups = local_cleanups_;
+        pending.handlers = catch_handlers_;
+        pending.mark = local_cleanups_.size();
+        pending.landing_pad = current_landing_pad_;
+        auto* cleanup_block = pending.cleanup;
+        pending_gotos_[target].push_back(std::move(pending));
+        emit_branch(cleanup_block);
         break;
     }
     case frontend::AstKind::LabelStatement: {
@@ -954,11 +994,36 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         if (found == labels_.end()) {
             break;
         }
-        if (builder_.insert_block() != found->second &&
+        auto* target = found->second;
+        if (builder_.insert_block() != target &&
             !builder_.insert_block()->terminated()) {
-            emit_branch(found->second);
+            emit_branch(target);
         }
-        builder_.set_insert_point(found->second);
+        builder_.set_insert_point(target);
+        // Record where the label stands in the cleanup chain, then fill in every
+        // forward jump that waited for it: the cleanups above this mark are the
+        // ones the jump leaves, and the handlers beyond this depth are the
+        // catches it ends.
+        auto& state = label_states_[target];
+        state.emitted = true;
+        state.mark = local_cleanups_.size();
+        state.handler_depth = catch_handlers_.size();
+        const auto pending = pending_gotos_.find(target);
+        if (pending != pending_gotos_.end()) {
+            const auto jumps = std::move(pending->second);
+            pending_gotos_.erase(pending);
+            for (const auto& jump : jumps) {
+                auto* previous_block = builder_.insert_block();
+                const auto previous_pad = current_landing_pad_;
+                builder_.set_insert_point(jump.cleanup);
+                current_landing_pad_ = owned_landing_pad(jump.landing_pad);
+                emit_exit_cleanups(jump.cleanups, state.mark, jump.handlers,
+                                   state.handler_depth);
+                emit_branch(target);
+                builder_.set_insert_point(previous_block);
+                current_landing_pad_ = previous_pad;
+            }
+        }
         for (const auto& child : statement.children) {
             if (child) {
                 emit_statement(*child);
@@ -1160,31 +1225,22 @@ void CIRGen::emit_cleanups_for_exit(std::size_t mark) {
 }
 
 void CIRGen::emit_return_cleanups() {
-    if (catch_handlers_.empty()) {
-        if (parameter_cleanup_count_ == 0) {
-            emit_cleanups_for_exit(0);
-            return;
-        }
-        // Locals first, then the parameter objects as the frame is left.
-        std::vector<LocalCleanup> locals;
-        for (std::size_t index = local_cleanups_.size();
-             index > parameter_cleanup_count_; --index) {
-            locals.push_back(local_cleanups_[index - 1]);
-        }
-        emit_cleanup_sequence(locals);
-        emit_parameter_cleanups();
-        return;
-    }
-    // Every handler the return exits ends its catch after that handler's own
+    emit_exit_cleanups(local_cleanups_, 0, catch_handlers_, 0);
+}
+
+void CIRGen::emit_exit_cleanups(const std::vector<LocalCleanup>& cleanups,
+                                std::size_t first,
+                                const std::vector<CatchHandler>& handlers,
+                                std::size_t handler_first) {
+    // Every handler the transfer exits ends its catch after that handler's own
     // automatic objects have been destroyed, innermost first. Sort the handlers
     // by the point their parameter and locals start, in reverse construction
     // order; a handler with no such objects (a reference handler with a body of
     // scalars) closes before the first destructor runs.
     std::vector<const CatchHandler*> exiting;
-    exiting.reserve(catch_handlers_.size());
-    for (auto handler = catch_handlers_.rbegin();
-         handler != catch_handlers_.rend(); ++handler) {
-        exiting.push_back(&*handler);
+    exiting.reserve(handlers.size() - std::min(handler_first, handlers.size()));
+    for (std::size_t index = handlers.size(); index > handler_first; --index) {
+        exiting.push_back(&handlers[index - 1]);
     }
     // The stack is innermost last and its marks are non-increasing outward; the
     // stable sort keeps the innermost handler first when two handlers start at
@@ -1194,7 +1250,7 @@ void CIRGen::emit_return_cleanups() {
                          return left->mark > right->mark;
                      });
     const auto void_type = module_->types().void_type();
-    auto* end_catch = ensure_runtime_function("__cxa_end_catch", void_type, {});
+    ir::Function* end_catch = nullptr;
     std::size_t next = 0;
     const auto close_handlers_at = [&](std::size_t index, bool inclusive) {
         while (next < exiting.size() &&
@@ -1204,20 +1260,23 @@ void CIRGen::emit_return_cleanups() {
             // Ending the catch destroys the old exception object. Its call is
             // protected by the pad outside the handler it is ending, because the
             // handler's own pads are about to be left.
-            current_landing_pad_ = handler->enclosing;
-            create_call_instruction(end_catch, {}, void_type, "return.end_catch");
+            current_landing_pad_ = owned_landing_pad(handler->enclosing);
+            if (!end_catch) {
+                end_catch = ensure_runtime_function("__cxa_end_catch", void_type, {});
+            }
+            create_call_instruction(end_catch, {}, void_type, "exit.end_catch");
         }
     };
     // A handler that owns no live object closes before any destructor runs.
-    close_handlers_at(local_cleanups_.size(), false);
-    for (std::size_t index = local_cleanups_.size(); index > 0; --index) {
+    close_handlers_at(cleanups.size(), false);
+    for (std::size_t index = cleanups.size(); index > first; --index) {
         // The parameter objects are the outermost cleanups: destroying one is
         // leaving the frame, so its destructor is not protected by a pad in this
         // frame (ADR 0066).
         if (index <= parameter_cleanup_count_) {
             current_landing_pad_ = nullptr;
         }
-        emit_cleanup_sequence({local_cleanups_[index - 1]});
+        emit_cleanup_sequence({cleanups[index - 1]});
         close_handlers_at(index - 1, true);
     }
 }
@@ -1374,6 +1433,15 @@ void CIRGen::note_scope_cleanup() {
             return;
         }
     }
+    // A catch pad's chain outside it already covers the objects that were live
+    // when its `try` was entered, so a call that unwinds before the body built
+    // anything of its own targets the catch pad directly.
+    for (const auto& existing : catch_pad_coverages_) {
+        if (existing.block == current_landing_pad_ &&
+            existing.covered >= local_cleanups_.size()) {
+            return;
+        }
+    }
     // A catch handler's exit pad covers everything alive before the handler
     // was entered, and its own cleanup has none of it to run.
     for (const auto& existing : catch_exit_pads_) {
@@ -1391,6 +1459,12 @@ void CIRGen::note_scope_cleanup() {
     // rest; without that, one object would be destroyed twice.
     std::size_t base = 0;
     for (const auto& existing : cleanup_pads_) {
+        if (existing.block == pad.enclosing) {
+            base = existing.covered;
+            break;
+        }
+    }
+    for (const auto& existing : catch_pad_coverages_) {
         if (existing.block == pad.enclosing) {
             base = existing.covered;
             break;
@@ -1487,15 +1561,21 @@ void CIRGen::emit_cleanup_pads() {
         auto* exception = builder_.create_load(byte_pointer, object_slot, false, 0,
                                                "cleanup.exception");
         current_landing_pad_ = pad.enclosing;
+        // These destructors run because the frame is unwinding: one that throws
+        // here terminates even if it is declared `noexcept(false)` (ADR 0068).
+        unwinding_cleanup_ = true;
         emit_cleanup_sequence(pad.cleanups);
+        unwinding_cleanup_ = false;
         emit_resume(exception);
         builder_.set_insert_point(previous_block);
     }
     cleanup_pads_.clear();
+    catch_pad_coverages_.clear();
     emit_catch_exit_pads(targeted);
     catch_exit_pads_.clear();
     emit_catch_copy_pads(targeted);
     catch_copy_pads_.clear();
+    emit_noexcept_pad();
 }
 
 void CIRGen::emit_catch_exit_pads(
@@ -1623,6 +1703,66 @@ void CIRGen::emit_resume(ir::Value* exception) {
     auto* resume = ensure_runtime_function("_Unwind_Resume", void_type, {byte_pointer});
     create_call_instruction(resume, {exception}, void_type, "cleanup.resume");
     builder_.create_unreachable();
+}
+
+ir::BasicBlock* CIRGen::ensure_noexcept_pad() {
+    if (!noexcept_pad_ && current_function_) {
+        noexcept_pad_ = current_function_->add_block("noexcept.pad");
+    }
+    return noexcept_pad_;
+}
+
+void CIRGen::emit_noexcept_pad() {
+    if (!noexcept_pad_ || !current_function_) {
+        noexcept_pad_ = nullptr;
+        return;
+    }
+    // An exception escaped a context the language declares non-throwing, so the
+    // program terminates instead of propagating it (ADR 0068). The runtime entry
+    // exits with the uncaught-exception status, 134 on every target that has
+    // exception handling. The pad ends the block: there is nothing to resume.
+    const auto void_type = module_->types().void_type();
+    auto* previous_block = builder_.insert_block();
+    builder_.set_insert_point(noexcept_pad_);
+    current_landing_pad_ = nullptr;
+    builder_.create_landingpad("noexcept.exception");
+    auto* terminate = ensure_runtime_function("__krc_eh_terminate", void_type, {});
+    create_call_instruction(terminate, {}, void_type, "noexcept.terminate");
+    builder_.create_unreachable();
+    builder_.set_insert_point(previous_block);
+    noexcept_pad_ = nullptr;
+}
+
+void CIRGen::note_exception_specification(ir::Function* function,
+                                          std::string_view declared_name,
+                                          const frontend::RecordInfo* record,
+                                          frontend::TypePtr type,
+                                          const frontend::AstNode* declarator) {
+    if (!function || !type || type->kind != frontend::TypeKind::Function) {
+        return;
+    }
+    // A destructor is the method named after `~`; a copy or move constructor is
+    // the constructor whose only parameter is a reference to its own record.
+    const bool destructor = declared_name.starts_with("~");
+    bool copy_or_move = false;
+    if (record && declared_name == record->tag && type->parameters.size() == 1) {
+        const auto& parameter = type->parameters.front();
+        copy_or_move = parameter && parameter->is_reference && parameter->element &&
+                       parameter->element->kind == frontend::TypeKind::Record &&
+                       parameter->element->record.get() == record;
+    }
+    if (!destructor && !copy_or_move) {
+        return;
+    }
+    if (destructor) {
+        // A destructor throwing while the stack is already unwinding terminates
+        // whatever it declared, so it stays classified even when it opts out.
+        destructor_functions_.insert(function);
+    }
+    if (declarator && declarator_declares_noexcept_false(*declarator)) {
+        return;
+    }
+    noexcept_functions_.insert(function);
 }
 
 void CIRGen::emit_declaration(const frontend::AstNode& declaration) {

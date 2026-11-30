@@ -3957,13 +3957,41 @@ ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
                                       "argument.pointer");
         }
     }
-    if (!owned_landing_pad(current_landing_pad_) || !current_function_ ||
+    // Minimal implicit `noexcept` (ADR 0068): a direct call to a destructor or
+    // to a copy/move constructor must terminate when it throws, because the
+    // language declares those functions non-throwing. The call unwinds into the
+    // function's terminate pad instead of the pad in force. The by-value handler
+    // parameter's copy keeps its catch.copy.pad: that pad must end the catch the
+    // handler had begun before it terminates, which the shared pad does not.
+    ir::BasicBlock* landing = current_landing_pad_;
+    if (callee && callee->kind == ir::ValueKind::Function && current_function_ &&
+        profile_.has_eh && exceptions_enabled_ &&
+        current_function_ == noexcept_pad_function_) {
+        const auto* callee_function = static_cast<const ir::Function*>(callee);
+        const bool non_throwing =
+            noexcept_functions_.count(callee_function) != 0 ||
+            (unwinding_cleanup_ &&
+             destructor_functions_.count(callee_function) != 0);
+        bool inside_catch_copy_pad = false;
+        if (non_throwing) {
+            for (const auto& pad : catch_copy_pads_) {
+                if (pad.block == current_landing_pad_) {
+                    inside_catch_copy_pad = true;
+                    break;
+                }
+            }
+        }
+        if (non_throwing && !inside_catch_copy_pad) {
+            landing = ensure_noexcept_pad();
+        }
+    }
+    if (!owned_landing_pad(landing) || !current_function_ ||
         !builder_.insert_block()) {
         return builder_.create_call(callee, std::move(arguments), result_type, name);
     }
     auto* normal = current_function_->add_block("invoke.continue");
     auto* invoke = builder_.create_invoke(callee, std::move(arguments), result_type,
-                                          normal, current_landing_pad_, name);
+                                          normal, landing, name);
     builder_.set_insert_point(normal);
     return invoke;
 }
@@ -4081,6 +4109,12 @@ void CIRGen::emit_try(const frontend::AstNode& statement) {
     auto* end = current_function_->add_block("catch.end");
     const auto previous_pad = current_landing_pad_;
     current_landing_pad_ = pad;
+    // The chain outside the catch pad already destroys the objects that were
+    // live when the `try` was entered, so a cleanup pad inside the body starts
+    // its own snapshot there rather than at zero (ADR 0027 errata). Without the
+    // record, the body pad destroyed those outer objects before the handler ran
+    // and again when the enclosing scope exited.
+    catch_pad_coverages_.push_back({pad, local_cleanups_.size()});
     emit_statement(*statement.children.front());
     current_landing_pad_ = previous_pad;
     // The body may end in a throw, in which case the normal edge is dead.

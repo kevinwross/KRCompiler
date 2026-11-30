@@ -153,6 +153,22 @@ inline bool declarator_is_const(const frontend::AstNode& declarator) {
     return false;
 }
 
+// Whether a function declarator says `noexcept(false)`, which opts a destructor
+// or a copy/move constructor out of the implicit non-throwing rule (ADR 0068).
+// The qualifier is recorded on the FunctionDeclarator itself.
+inline bool declarator_declares_noexcept_false(const frontend::AstNode& declarator) {
+    if (declarator.kind == frontend::AstKind::FunctionDeclarator) {
+        return std::find(declarator.labels.begin(), declarator.labels.end(),
+                         "noexcept-false") != declarator.labels.end();
+    }
+    for (const auto& child : declarator.children) {
+        if (child && declarator_declares_noexcept_false(*child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The symbol a method is emitted under. The constness suffix is appended to the
 // mangled name rather than passed into it: the mangler rewrites every character
 // of an operator name, so "operator==__const" would spell `op_eqeqconst`.

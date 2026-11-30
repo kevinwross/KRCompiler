@@ -1721,14 +1721,27 @@ bool Verifier::verify(const Module& module, std::string& error) const {
             for (std::size_t index = 1; index < function.blocks.size(); ++index) {
                 const auto* block = function.blocks[index].get();
                 std::unordered_set<const BasicBlock*> next;
-                const auto& preds = predecessors[block];
-                if (preds.empty()) {
+                // An unreachable predecessor cannot execute, so it must not
+                // constrain dominance in a reachable block. A pre-created block
+                // that nothing reaches (a `catch.end` whose try body always
+                // throws) can still branch forward to a label, and treating it
+                // as a real predecessor made the label lose the entry block's
+                // dominance and reject a use it dominates.
+                std::vector<const BasicBlock*> live_predecessors;
+                for (const auto* predecessor : predecessors[block]) {
+                    if (reachable.count(predecessor) != 0) {
+                        live_predecessors.push_back(predecessor);
+                    }
+                }
+                if (live_predecessors.empty()) {
                     next.insert(block);
                 } else {
-                    next = dominators[block_index.at(preds.front())];
-                    for (std::size_t pred_index = 1; pred_index < preds.size(); ++pred_index) {
+                    next = dominators[block_index.at(live_predecessors.front())];
+                    for (std::size_t pred_index = 1;
+                         pred_index < live_predecessors.size(); ++pred_index) {
                         std::unordered_set<const BasicBlock*> intersection;
-                        const auto& other = dominators[block_index.at(preds[pred_index])];
+                        const auto& other =
+                            dominators[block_index.at(live_predecessors[pred_index])];
                         for (const auto* candidate : next) {
                             if (other.find(candidate) != other.end()) {
                                 intersection.insert(candidate);

@@ -124,6 +124,17 @@ _Unwind_Resume:
   ld r7, #0
   sys
 
+; A destructor or copy constructor call is an invoke into a terminate pad even
+; in a program that never throws (ADR 0068), so its runtime entry has to resolve
+; without the exception runtime linked. Reaching it needs a throw, which needs
+; eh.s, whose strong definition replaces this one; the status is the
+; uncaught-exception status the real entry uses.
+.weak __krc_eh_terminate
+__krc_eh_terminate:
+  ld r2, #134
+  ld r7, #0
+  sys
+
 .globl krc_sys_rename
 krc_sys_rename:
   ld r2, #-1

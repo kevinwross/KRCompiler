@@ -1003,6 +1003,602 @@ int main() {
     CHECK(resumes == 0);
 }
 
+TEST_CASE("A try body's cleanup pad leaves an enclosing scope's objects alone") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Outer {
+    int value;
+    ~Outer() { value = 0; }
+};
+int main() {
+    Outer outer;
+    outer.value = 5;
+    int code = 0;
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (Error& error) {
+        code = error.code + outer.value;
+    }
+    return code;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The try body owns nothing of its own, so its `throw` unwinds straight
+    // into the catch pad: the object declared before the `try` belongs to the
+    // enclosing chain, not to a body pad. A pad that started its snapshot at
+    // zero destroyed that object before the handler ran and again at scope exit.
+    const krc::ir::Instruction* throw_invoke = nullptr;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "main") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "__cxa_throw") {
+                    throw_invoke = instruction.get();
+                }
+            }
+        }
+    }
+    REQUIRE(throw_invoke != nullptr);
+    REQUIRE(throw_invoke->successors.size() == 2);
+    REQUIRE(throw_invoke->successors[1] != nullptr);
+    CHECK(throw_invoke->successors[1]->name == "catch.pad");
+}
+
+TEST_CASE("A nested try body's cleanup pad leaves a by-value handler parameter alone") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Tracked {
+    int value;
+    ~Tracked() { value = 0; }
+};
+struct Other {
+    int code;
+    ~Other() { code = 0; }
+};
+static void raise_tracked(int value) {
+    Tracked tracked;
+    tracked.value = value;
+    throw tracked;
+}
+int main() {
+    int sum = 0;
+    try {
+        raise_tracked(7);
+    } catch (Tracked caught) {
+        sum = caught.value;
+        try {
+            Other other;
+            other.code = 2;
+            throw other;
+        } catch (Other& nested) {
+            sum = sum + caught.value + nested.code;
+        }
+    }
+    return sum;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The pad the nested `throw` unwinds into protects only the nested try
+    // body, so it destroys `other` and not the handler's parameter. A pad that
+    // started at zero carried both, destroying the parameter before the nested
+    // handler ran and again when the outer handler exited.
+    const krc::ir::Instruction* throw_invoke = nullptr;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "main") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "__cxa_throw") {
+                    throw_invoke = instruction.get();
+                }
+            }
+        }
+    }
+    REQUIRE(throw_invoke != nullptr);
+    REQUIRE(throw_invoke->successors.size() == 2);
+    const krc::ir::BasicBlock* body_pad = throw_invoke->successors[1];
+    REQUIRE(body_pad != nullptr);
+    CHECK(body_pad->name.rfind("cleanup.pad", 0) == 0);
+    bool destroys_body_object = false;
+    bool destroys_handler_copy = false;
+    for (const auto& instruction : body_pad->instructions) {
+        if (!instruction ||
+            (instruction->opcode != krc::ir::Opcode::Call &&
+             instruction->opcode != krc::ir::Opcode::Invoke) ||
+            instruction->operands.empty() || !instruction->operands.front()) {
+            continue;
+        }
+        const auto* target =
+            dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+        if (!target) {
+            continue;
+        }
+        if (target->name == "__krc_member_dtor_Other") {
+            destroys_body_object = true;
+        }
+        if (target->name == "__krc_member_dtor_Tracked") {
+            destroys_handler_copy = true;
+        }
+    }
+    CHECK(destroys_body_object);
+    CHECK_FALSE(destroys_handler_copy);
+}
+
+namespace {
+
+// The invoke whose callee has `name`, and the pad it unwinds into. Searches
+// every function, which is enough for the single-function fixtures below.
+const krc::ir::Instruction* invoke_to(const krc::ir::Module& module,
+                                      std::string_view name) {
+    for (const auto& function : module.functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == name) {
+                    return instruction.get();
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+// The plain (non-unwinding) call whose callee has `name`, or null.
+const krc::ir::Instruction* call_to(const krc::ir::Module& module,
+                                    std::string_view name) {
+    for (const auto& function : module.functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Call ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == name) {
+                    return instruction.get();
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Whether the block calls (or invokes) the function `name`.
+bool block_calls(const krc::ir::BasicBlock& block, std::string_view name) {
+    for (const auto& instruction : block.instructions) {
+        if (!instruction ||
+            (instruction->opcode != krc::ir::Opcode::Call &&
+             instruction->opcode != krc::ir::Opcode::Invoke) ||
+            instruction->operands.empty() || !instruction->operands.front()) {
+            continue;
+        }
+        const auto* target =
+            dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+        if (target && target->name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The block called `block_name` in `function_name`, or null.
+const krc::ir::BasicBlock* block_named(const krc::ir::Module& module,
+                                       std::string_view function_name,
+                                       std::string_view block_name) {
+    for (const auto& function : module.functions()) {
+        if (!function || function->name != function_name) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (block && block->name == block_name) {
+                return block.get();
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Whether the block's terminator branches to the block called `target_name`.
+bool block_branches_to(const krc::ir::BasicBlock& block, std::string_view target_name) {
+    const auto* terminator = block.terminator();
+    if (!terminator) {
+        return false;
+    }
+    for (const auto* successor : terminator->successors) {
+        if (successor && successor->name == target_name) {
+            return true;
+        }
+    }
+    return terminator->default_successor != nullptr &&
+           terminator->default_successor->name == target_name;
+}
+
+}  // namespace
+
+TEST_CASE("A destructor call unwinds into the terminate pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    ~Bomb() {
+        Error error;
+        error.code = 1;
+        throw error;
+    }
+};
+int main() {
+    Bomb bomb;
+    bomb.value = 2;
+    return bomb.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // A destructor is implicitly non-throwing (ADR 0068): the scope-exit call is
+    // an invoke whose landing pad calls __krc_eh_terminate, not an unwind.
+    const auto* destroy = invoke_to(*generated.module, "__krc_member_dtor_Bomb");
+    REQUIRE(destroy != nullptr);
+    REQUIRE(destroy->successors.size() == 2);
+    REQUIRE(destroy->successors[1] != nullptr);
+    CHECK(destroy->successors[1]->name == "noexcept.pad");
+    CHECK(block_calls(*destroy->successors[1], "__krc_eh_terminate"));
+    CHECK_FALSE(block_calls(*destroy->successors[1], "_Unwind_Resume"));
+}
+
+TEST_CASE("A by-value parameter copy constructor call unwinds into the terminate pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    Bomb() { value = 0; }
+    Bomb(const Bomb& other) {
+        Error error;
+        error.code = other.value;
+        throw error;
+    }
+};
+static void take(Bomb bomb) {
+    bomb.value = 100;
+}
+int main() {
+    Bomb bomb;
+    bomb.value = 3;
+    take(bomb);
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The in-class copy constructor makes the record non-trivial for a call
+    // (ADR 0066), so the caller copy-constructs the parameter object; the copy
+    // constructor is implicitly non-throwing, so that call terminates.
+    const auto* copy = invoke_to(*generated.module, "Bomb_ctor_1_lvalue");
+    REQUIRE(copy != nullptr);
+    REQUIRE(copy->successors.size() == 2);
+    REQUIRE(copy->successors[1] != nullptr);
+    CHECK(copy->successors[1]->name == "noexcept.pad");
+    CHECK(block_calls(*copy->successors[1], "__krc_eh_terminate"));
+}
+
+TEST_CASE("A noexcept(false) copy constructor propagates instead of terminating") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    Bomb() { value = 0; }
+    Bomb(const Bomb& other) noexcept(false) {
+        Error error;
+        error.code = other.value;
+        throw error;
+    }
+};
+static void take(Bomb bomb) {
+    bomb.value = 100;
+}
+int main() {
+    Bomb bomb;
+    bomb.value = 3;
+    take(bomb);
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The opt-out is what `noexcept(false)` asks for: the copy constructor is
+    // still a copy constructor (so the caller copies, ADR 0066), but it is
+    // potentially throwing, so its call is not routed to a terminate pad. The
+    // caller has no pad of its own, so the call stays a plain call.
+    CHECK(invoke_to(*generated.module, "Bomb_ctor_1_lvalue") == nullptr);
+    const auto* copy = call_to(*generated.module, "Bomb_ctor_1_lvalue");
+    REQUIRE(copy != nullptr);
+    CHECK(copy->opcode == krc::ir::Opcode::Call);
+}
+
+TEST_CASE("An in-class copy constructor is a non-trivial copy for a call") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner(int v) : value(v) {}
+    Inner(const Inner& other) : value(other.value) {}
+};
+struct Payload {
+    Inner inner;
+    int tail;
+};
+static int take_inner(Inner value) {
+    value.value = value.value + 1;
+    return value.value;
+}
+static int take_payload(Payload value) {
+    value.tail = value.tail + 1;
+    return value.inner.value;
+}
+int main() {
+    Inner inner(1);
+    Payload payload{Inner(2), 0};
+    return take_inner(inner) + take_payload(payload);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // A copy constructor defined in the class is a special member the record
+    // declares, so the record is non-trivial for a call: it travels as a hidden
+    // pointer and the caller copy-constructs the parameter object. The implicit
+    // copy of Payload recurses into the member's copy constructor, so the two
+    // call sites produce two copy-constructor calls.
+    const auto* function_names = &generated.module->functions();
+    const auto parameters_of = [&](std::string_view name) -> krc::ir::TypePtr {
+        for (const auto& function : *function_names) {
+            if (function && function->name == name && function->type &&
+                function->type->kind == krc::ir::TypeKind::Function &&
+                !function->type->parameters.empty()) {
+                return function->type->parameters.front();
+            }
+        }
+        return nullptr;
+    };
+    const auto hidden_pointer = [](krc::ir::TypePtr parameter) {
+        return parameter && parameter->kind == krc::ir::TypeKind::Pointer &&
+               parameter->element &&
+               parameter->element->kind == krc::ir::TypeKind::Struct;
+    };
+    CHECK(hidden_pointer(parameters_of("take_inner")));
+    CHECK(hidden_pointer(parameters_of("take_payload")));
+
+    std::size_t copies = 0;
+    for (const auto& function : *function_names) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "Inner_ctor_1_lvalue") {
+                    ++copies;
+                }
+            }
+        }
+    }
+    CHECK(copies == 2);
+}
+
+TEST_CASE("A goto out of a block runs the block's destructor before the jump") {
+    const auto generated = generate_cxx(R"SRC(
+struct Guard {
+    int value;
+    ~Guard() { value = 0; }
+};
+int f() {
+    int skipped = 0;
+    {
+        Guard guard;
+        goto after;
+    }
+    skipped = 1;
+after:
+    return skipped;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The jump leaves the block, so its object's destructor runs on the way out:
+    // the forward jump branches through a block that runs it before reaching the
+    // label.
+    const auto* cleanup = block_named(*generated.module, "f", "goto.cleanup");
+    REQUIRE(cleanup != nullptr);
+    CHECK(block_calls(*cleanup, "__krc_member_dtor_Guard"));
+    // The cleanup block ends in the destructor's invoke (a throwing destructor
+    // terminates); its continuation branches to the label.
+    const auto* terminator = cleanup->terminator();
+    REQUIRE(terminator != nullptr);
+    REQUIRE_FALSE(terminator->successors.empty());
+    const auto* continuation = terminator->successors.front();
+    REQUIRE(continuation != nullptr);
+    CHECK(block_branches_to(*continuation, "label.after"));
+}
+
+TEST_CASE("A goto out of a catch handler ends the catch before the jump") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct HandlerGuard {
+    int value;
+    ~HandlerGuard() { value = 0; }
+};
+int f() {
+    int seen = 0;
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (Error& error) {
+        HandlerGuard guard;
+        seen = error.code;
+        goto done;
+    }
+done:
+    return seen;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The handler is left, so its object is destroyed and `__cxa_end_catch`
+    // ends the catch (destroying the exception object) before the branch. Both
+    // happen on a path that reaches the label; the destructor is its own block
+    // and the end-catch follows in the next one.
+    bool destroys_handler_object = false;
+    bool ends_catch = false;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "f") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            if (block_calls(*block, "__krc_member_dtor_HandlerGuard")) {
+                destroys_handler_object = true;
+            }
+            if (block_branches_to(*block, "label.done") &&
+                block_calls(*block, "__cxa_end_catch")) {
+                ends_catch = true;
+            }
+        }
+    }
+    CHECK(destroys_handler_object);
+    CHECK(ends_catch);
+}
+
+TEST_CASE("A backward goto within a scope does not destroy the object it includes") {
+    const auto generated = generate_cxx(R"SRC(
+struct Guard {
+    int value;
+    ~Guard() { value = 0; }
+};
+int f() {
+    int i = 0;
+    Guard guard;
+again:
+    i = i + 1;
+    if (i < 3) {
+        goto again;
+    }
+    return guard.value + i;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The label is inside the guard's scope, so the backward jump leaves no
+    // scope: the object is destroyed once, on the return path. The block that
+    // branches back to the label is not one of the destroyers.
+    std::size_t destroys = 0;
+    bool backward_jump_destroys = false;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "f") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            if (block_calls(*block, "__krc_member_dtor_Guard")) {
+                ++destroys;
+                if (block_branches_to(*block, "label.again")) {
+                    backward_jump_destroys = true;
+                }
+            }
+        }
+    }
+    CHECK(destroys == 1);
+    CHECK_FALSE(backward_jump_destroys);
+}
+
 TEST_CASE("An ordinary implicit copy runs a nested member's and a base's copy constructor") {
     const auto generated = generate_cxx(R"SRC(
 struct Base {

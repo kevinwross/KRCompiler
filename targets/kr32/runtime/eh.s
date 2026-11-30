@@ -67,6 +67,12 @@ __krc_eh_found:
         ADD R0, R0, #16                ; the thrown object
         JMP R9
 
+; A destructor or copy constructor call is an invoke into a terminate pad even
+; in a program that never throws (ADR 0068), so this entry has to resolve for a
+; program that links the unwinder without the C library. It is weak here because
+; libc.c defines the same entry strongly, and the linker prefers that one. The
+; walk reaches this label for an uncaught exception too.
+        .weak __krc_eh_terminate
 __krc_eh_terminate:
         MOV R0, #134                   ; uncaught exception
         SYSCALL #32

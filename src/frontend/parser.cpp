@@ -129,6 +129,31 @@ void Parser::skip_attributes() {
     }
 }
 
+bool Parser::parse_noexcept_specifier() {
+    // The caller checked the token. Only the literal `false` opts out; every
+    // other parenthesised expression is accepted and treated as non-throwing,
+    // because (ADR 0068) the model does not evaluate an exception specification.
+    ++position_;
+    if (!check("(")) {
+        return false;
+    }
+    const bool false_literal = peek(1).kind == TokenKind::Identifier &&
+                               peek(1).text == "false" && peek(2).text == ")";
+    std::size_t depth = 0;
+    while (!at_end()) {
+        if (check("(")) {
+            ++depth;
+        } else if (check(")")) {
+            --depth;
+        }
+        ++position_;
+        if (depth == 0) {
+            break;
+        }
+    }
+    return false_literal;
+}
+
 std::unique_ptr<AstNode> Parser::parse_translation_unit() {
     auto root = make_ast(AstKind::TranslationUnit, peek().location);
     while (!at_end()) {
@@ -994,14 +1019,16 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         if (cxx_mode_ &&
             (check("const") || check("volatile") || check("noexcept") ||
              check("override") || check("final") || check("&") || check("&&"))) {
-            const bool is_noexcept = check("noexcept");
+            if (check("noexcept")) {
+                direct->labels.emplace_back(parse_noexcept_specifier()
+                                                ? "noexcept-false"
+                                                : "noexcept");
+                continue;
+            }
             const bool is_const = check("const");
             const bool is_override = check("override");
             const bool is_final = check("final");
             ++position_;
-            if (is_noexcept && check("(")) {
-                skip_balanced_parens();
-            }
             if (is_const) {
                 // The trailing qualifier is what makes a member function callable
                 // through a const object, so the front end has to keep it.
@@ -1184,6 +1211,22 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
                (tokens_[scan].text == "const" || tokens_[scan].text == "volatile" ||
                 tokens_[scan].text == "override" || tokens_[scan].text == "final" ||
                 tokens_[scan].text == "noexcept")) {
+            // `noexcept(false)` and `noexcept(expr)` carry a parenthesised part
+            // that the declaration lookahead must step over too.
+            if (tokens_[scan].text == "noexcept" && scan + 1 < tokens_.size() &&
+                tokens_[scan + 1].text == "(") {
+                std::size_t noexcept_depth = 0;
+                ++scan;
+                do {
+                    if (tokens_[scan].text == "(") {
+                        ++noexcept_depth;
+                    } else if (tokens_[scan].text == ")") {
+                        --noexcept_depth;
+                    }
+                    ++scan;
+                } while (scan < tokens_.size() && noexcept_depth > 0);
+                continue;
+            }
             ++scan;
         }
         is_constructor_declaration =
@@ -1222,6 +1265,11 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
         }
         while (check("const") || check("volatile") || check("override") ||
                check("final") || check("noexcept")) {
+            if (check("noexcept")) {
+                constructor_declarator->labels.push_back(
+                    parse_noexcept_specifier() ? "noexcept-false" : "noexcept");
+                continue;
+            }
             ++position_;
         }
         auto constructor_member = make_ast(AstKind::MemberDeclaration, location);
@@ -1261,21 +1309,16 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
             }
         }
         bool overrides = false;
+        bool noexcept_declared = false;
+        bool noexcept_false = false;
         while (check("override") || check("final") || check("noexcept")) {
-            const bool is_noexcept = check("noexcept");
+            if (check("noexcept")) {
+                noexcept_declared = true;
+                noexcept_false = parse_noexcept_specifier() || noexcept_false;
+                continue;
+            }
             overrides = overrides || check("override");
             ++position_;
-            if (is_noexcept && match("(")) {
-                std::size_t depth = 1;
-                while (!at_end() && depth > 0) {
-                    if (check("(")) {
-                        ++depth;
-                    } else if (check(")")) {
-                        --depth;
-                    }
-                    ++position_;
-                }
-            }
         }
         auto specifiers = make_ast(AstKind::DeclSpecifiers, location);
         specifiers->labels.push_back("void");
@@ -1284,6 +1327,10 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
         }
         auto declarator = make_ast(AstKind::FunctionDeclarator, location);
         declarator->labels.push_back("prototype");
+        if (noexcept_declared) {
+            declarator->labels.push_back(noexcept_false ? "noexcept-false"
+                                                       : "noexcept");
+        }
         declarator->children.push_back(
             make_ast(AstKind::Declarator, location, destructor_name));
         if (check("{")) {
@@ -1379,6 +1426,12 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
         while (peek().text == "const" || peek().text == "volatile" ||
                peek().text == "override" || peek().text == "noexcept" ||
                peek().text == "final") {
+            if (peek().text == "noexcept") {
+                declarator->labels.push_back(parse_noexcept_specifier()
+                                                 ? "noexcept-false"
+                                                 : "noexcept");
+                continue;
+            }
             if (peek().text == "const") {
                 // Recorded so Sema can refuse to call this member through a
                 // const object only when it is not const-qualified.
@@ -1439,6 +1492,11 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
         while (peek().text == "const" || peek().text == "volatile" ||
                peek().text == "override" || peek().text == "noexcept" ||
                peek().text == "final") {
+            if (peek().text == "noexcept") {
+                member->children.back()->labels.push_back(
+                    parse_noexcept_specifier() ? "noexcept-false" : "noexcept");
+                continue;
+            }
             if (peek().text == "const") {
                 member->children.back()->labels.push_back("const");
             }

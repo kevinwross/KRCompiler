@@ -787,6 +787,122 @@ if(TARGET krc)
         set_tests_properties(krc_run_exception_cleanup_kr232 PROPERTIES
             DEPENDS krc_link_exception_cleanup_kr232)
 
+        # The cleanup-pad base errata: an object declared outside the try stays
+        # alive through the handler, and a by-value handler parameter survives a
+        # nested try. 42 only if both hold (ADR 0027 errata).
+        add_test(NAME krc_link_exception_cleanup_base_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup_base.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_base_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_exception_cleanup_base_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_base_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_exception_cleanup_base_kr232 PROPERTIES
+            DEPENDS krc_link_exception_cleanup_base_kr232)
+
+        # Minimal implicit noexcept (ADR 0068) on KR232: both escapees must
+        # terminate with 134, not return the catch-all's value.
+        add_test(NAME krc_link_noexcept_destructor_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_destructor_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_destructor_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_noexcept_destructor_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_destructor_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_noexcept_destructor_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_noexcept_destructor_terminate_kr232)
+        add_test(NAME krc_link_noexcept_copy_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_copy_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_copy_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_noexcept_copy_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_copy_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_noexcept_copy_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_noexcept_copy_terminate_kr232)
+
+        # ADR 0066 copy detection on KR232: the caller copy, the nested copy,
+        # the untouched source and the once-destroyed callee object must hold.
+        add_test(NAME krc_run_copy_constructor_only_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_constructor_only.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_copy_constructor_only_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # A goto out of a destructor scope or a catch handler runs those
+        # cleanups on KR232 too; 42 only if every one happened.
+        add_test(NAME krc_link_goto_cleanup_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_cleanup.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_goto_cleanup_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_goto_cleanup_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_goto_cleanup_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_goto_cleanup_kr232 PROPERTIES
+            DEPENDS krc_link_goto_cleanup_kr232)
+
         # An exception that no frame catches terminates with status 134, the
         # value KR32 uses (ADR 0065 Q4-A).
         add_test(NAME krc_run_uncaught_kr232
@@ -2477,6 +2593,55 @@ add_test(NAME krc_link_catch_copy_terminate
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/catch_copy_terminate_linked.kr32
             -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # The ADR 0027 cleanup-pad base: an outer object stays alive through the
+    # handler and a by-value handler parameter survives a nested try.
+    add_test(NAME krc_link_exception_cleanup_base
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup_base.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_base_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # Minimal implicit noexcept (ADR 0068): an exception escaping a destructor
+    # during unwinding and one escaping a by-value parameter's copy constructor
+    # both terminate with the uncaught-exception status, 134, rather than
+    # reaching the fixture's `catch (...)`.
+    add_test(NAME krc_link_noexcept_destructor_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_destructor_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_destructor_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_noexcept_copy_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_copy_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_copy_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A record whose only special member is an in-class copy constructor is
+    # non-trivial for a call (ADR 0066): the caller copies the parameter object
+    # once, the copy recurses into nested members, the source is untouched, and
+    # the callee destroys the object it owns once.
+    add_test(NAME krc_link_copy_constructor_only
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_constructor_only.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_constructor_only_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # -fno-exceptions: a throw is a front-end diagnostic that names the flag, and
     # a program that never throws still compiles. The first row's regex is the
     # assertion: WILL_FAIL would invert it as well. The second row compiles a
@@ -2611,6 +2776,18 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/goto_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A goto that leaves a destructor scope or a catch handler runs those
+    # cleanups, and a backward jump does not destroy an object still in scope.
+    add_test(NAME krc_link_goto_cleanup
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_cleanup.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/goto_cleanup_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_switch
@@ -2976,6 +3153,59 @@ add_test(NAME krc_run_catch_copy_terminate
             -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
 set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
     DEPENDS krc_link_catch_copy_terminate)
+
+        # The ADR 0027 cleanup-pad base errata: 42 only if an outer object is
+        # still alive inside the handler and a by-value handler parameter
+        # survives a nested try.
+        add_test(NAME krc_run_exception_cleanup_base
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_base_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_exception_cleanup_base PROPERTIES
+            DEPENDS krc_link_exception_cleanup_base)
+
+        # Minimal implicit noexcept (ADR 0068): both programs must terminate
+        # with 134, not return the catch-all's value.
+        add_test(NAME krc_run_noexcept_destructor_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_destructor_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_noexcept_destructor_terminate PROPERTIES
+            DEPENDS krc_link_noexcept_destructor_terminate)
+        add_test(NAME krc_run_noexcept_copy_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_copy_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_noexcept_copy_terminate PROPERTIES
+            DEPENDS krc_link_noexcept_copy_terminate)
+
+        # ADR 0066 copy detection: 42 only if the caller copy, the nested copy,
+        # the untouched source and the once-destroyed callee object all hold.
+        add_test(NAME krc_run_copy_constructor_only
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/copy_constructor_only_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_copy_constructor_only PROPERTIES
+            DEPENDS krc_link_copy_constructor_only)
+
+        # The four goto-cleanup scenarios; 42 only if every destructor and the
+        # catch ending happened at the right point.
+        add_test(NAME krc_run_goto_cleanup
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/goto_cleanup_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_goto_cleanup PROPERTIES
+            DEPENDS krc_link_goto_cleanup)
 
         add_test(NAME krc_run_dynamic_cast_reference
             COMMAND ${CMAKE_COMMAND}

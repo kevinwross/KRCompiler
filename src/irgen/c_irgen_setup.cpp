@@ -555,6 +555,18 @@ ir::Function* CIRGen::ensure_member_destructor(
     current_class_ = previous_class;
     builder_.set_insert_point(previous_block);
     member_destructors_.emplace(record, function);
+    // A synthesized member destructor is a destructor: a throw from it during
+    // unwinding terminates (ADR 0068). It is non-throwing on the normal path
+    // only when the record's own destructor is not declared `noexcept(false)`;
+    // the implicit rule follows the class's declaration, not a member's.
+    destructor_functions_.insert(function);
+    const bool declared_potentially_throwing =
+        own_destructor != nullptr &&
+        destructor_functions_.count(own_destructor) != 0 &&
+        noexcept_functions_.count(own_destructor) == 0;
+    if (!declared_potentially_throwing) {
+        noexcept_functions_.insert(function);
+    }
     return function;
 }
 
@@ -1368,9 +1380,15 @@ ir::TypePtr CIRGen::parameter_ir_type(ir::TypePtr mapped) const {
 
 namespace {
 
-// A one-argument constructor of `tag` is recorded by Sema as `<tag>#1`, with
-// `:explicit` appended when the declaration is explicit. The arity is part of
-// the key, so `#10` is not a match for `#1`.
+// Whether the method names the one-argument constructor of `tag`.
+//
+// Sema records a constructor *declaration* under the arity key it was declared
+// with (`<tag>#1`, with `:explicit` appended for an explicit one), but an
+// in-class constructor *definition* under the bare class name, because only the
+// declaration parser records the arity label. Both name the one-argument
+// constructor, so both forms are accepted; the arity is checked on the recorded
+// type, which keeps the bare form unambiguous against a constructor of another
+// arity and against a method whose name merely starts with the tag.
 bool is_one_argument_constructor(const frontend::RecordMethod& method,
                                  std::string_view tag) {
     if (!method.type || method.type->kind != frontend::TypeKind::Function ||
@@ -1378,7 +1396,7 @@ bool is_one_argument_constructor(const frontend::RecordMethod& method,
         return false;
     }
     const auto suffix = std::string_view(method.name).substr(tag.size());
-    return suffix == "#1" || suffix == "#1:explicit";
+    return suffix.empty() || suffix == "#1" || suffix == "#1:explicit";
 }
 
 bool declares_destructor(const frontend::RecordInfo& record) {
@@ -1737,6 +1755,8 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
     function_ast_types_[function] = frontend_type;
     function_source_names_[function] = method_name;
     function_classes_[function] = record_type->record.get();
+    note_exception_specification(function, method_name, record_type->record.get(),
+                                 frontend_type, definition.children[1].get());
     method_bodies_.push_back({function, &definition});
 }
 
@@ -1867,6 +1887,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                         function_ast_types_[declaration] = declared_type;
                         function_source_names_[declaration] = declared_name;
                         function_classes_[declaration] = record;
+                        note_exception_specification(declaration, declared_name,
+                                                     record, declared_type,
+                                                     member->children[1].get());
                     }
                 }
             }
@@ -2062,6 +2085,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
             function_ast_types_[function] = frontend_type;
             function_source_names_[function] = method_name;
             function_classes_[function] = record;
+            note_exception_specification(function, method_name, record,
+                                         frontend_type,
+                                         member->children[1].get());
             if (sema_.is_class_instance(child->text)) {
                 instance_members_.insert(function);
             } else {
@@ -2151,6 +2177,14 @@ void CIRGen::clone_inherited_methods() {
             clone->debug_name = base_function->debug_name;
             derived_methods.emplace(name, clone);
             function_source_names_[clone] = name;
+            if (name.starts_with("~")) {
+                // A destructor inherited from the base is still a destructor,
+                // and keeps the base destructor's declared specification.
+                destructor_functions_.insert(clone);
+                if (noexcept_functions_.count(base_function) != 0) {
+                    noexcept_functions_.insert(clone);
+                }
+            }
             functions_[clone->name] = clone;
             additions.push_back({clone, body->second});
             class_additions.push_back({clone, record});
