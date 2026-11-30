@@ -719,7 +719,23 @@ CompileResult compile(const Source& source, const Options& options) {
             *module, options.optimize >= 2 && target_describes_promoted_locals);
         change.instructions_removed += promoted.instructions_removed;
         if (options.optimize >= 2) {
-            const auto inlined = ir::inline_small_functions(*module);
+            // `-O2` and `-Os` share the pipeline but not the inlining policy:
+            // `-O2` wants the call frame gone at one site, `-Os` refuses to
+            // duplicate a body that would cost more than the calls it replaces.
+            //
+            // The size policy is a KR32/KR16 decision. On KR216 and KR232 a
+            // larger caller frame can widen an address's encoding, so moving a
+            // body into the caller can cost bytes even at one call site; the
+            // sweep over the fixtures finds two files each where it does
+            // (aggregate_arguments.cpp +39, longlong_arith.c +31 on KR216). Until
+            // the budget models the frame, `-Os` runs `-O2`'s policy there and
+            // therefore emits the same text.
+            const bool size_policy =
+                level == backend::OptimizationLevel::Os &&
+                (id == target::TargetId::Kr32 || id == target::TargetId::Kr16);
+            const auto inlined = ir::inline_small_functions(
+                *module, size_policy ? ir::InlinePolicy::Size
+                                     : ir::InlinePolicy::Speed);
             change.functions_inlined += inlined.functions_inlined;
         }
         const auto shared = ir::copy_propagation(*module);

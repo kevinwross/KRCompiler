@@ -1,6 +1,8 @@
 #include "ir/passes.h"
 
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -9,13 +11,21 @@ namespace krc::ir {
 
 namespace {
 
+// A single call site of one callee: the block and the index within it. The
+// module is re-scanned after every inline because inserting the cloned body
+// moves every later index in the caller.
+struct CallSite {
+    BasicBlock* block = nullptr;
+    std::size_t index = 0;
+};
+
 bool is_scalar(const TypePtr& type) {
     return type != nullptr && (type->kind == TypeKind::Integer ||
                                type->kind == TypeKind::Pointer ||
                                type->kind == TypeKind::Float);
 }
 
-bool is_inlineable(const Function& function) {
+bool is_inlineable(const Function& function, std::size_t max_body_instructions) {
     if (function.declaration || !function.type ||
         function.type->kind != TypeKind::Function || function.type->variadic ||
         function.blocks.size() != 1 ||
@@ -37,7 +47,7 @@ bool is_inlineable(const Function& function) {
         block->terminator()->opcode != Opcode::Ret) {
         return false;
     }
-    if (block->instructions.size() > 12) {
+    if (block->instructions.size() > max_body_instructions) {
         return false;
     }
     for (const auto& instruction : block->instructions) {
@@ -64,10 +74,11 @@ bool is_inlineable(const Function& function) {
     return true;
 }
 
-std::size_t call_sites(const Module& module, const Function* callee) {
+std::size_t call_sites(const Module& module, const Function* callee,
+                       const Function* skip = nullptr) {
     std::size_t count = 0;
     for (const auto& function : module.functions()) {
-        if (!function || function->declaration) {
+        if (!function || function->declaration || function.get() == skip) {
             continue;
         }
         for (const auto& block : function->blocks) {
@@ -109,6 +120,54 @@ std::size_t reference_count(const Module& module, const Function* callee) {
         }
     }
     return count;
+}
+
+// A global initializer can name a function without any instruction mentioning
+// it — a vtable slot or a callback table. Clearing such a definition would leave
+// a dangling symbol, and a size-inlined callee is deleted, so the size policy
+// refuses these. (The `-O2` policy keeps its historical behaviour: this is a
+// pre-existing gap recorded for the owner, not a change here.)
+bool referenced_by_global(const Module& module, const Value* function) {
+    for (const auto& global : module.globals()) {
+        if (!global || !global->initializer) {
+            continue;
+        }
+        if (global->initializer->kind == ValueKind::ConstantAddressArray) {
+            const auto* addresses =
+                static_cast<const ConstantAddressArray*>(global->initializer);
+            for (const auto* element : addresses->elements) {
+                if (element == function) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+std::optional<CallSite> find_call_site(const Module& module,
+                                       const Function* callee,
+                                       const Function* skip) {
+    for (const auto& function : module.functions()) {
+        if (!function || function->declaration || function.get() == skip) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (std::size_t index = 0; index < block->instructions.size();
+                 ++index) {
+                const auto* call = block->instructions[index].get();
+                if (call && call->opcode == Opcode::Call &&
+                    !call->operands.empty() &&
+                    call->operands.front() == callee) {
+                    return CallSite{&*block, index};
+                }
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 void replace_uses(Module& module, const Value* from, Value* to) {
@@ -193,56 +252,215 @@ bool inline_at(Module& module, BasicBlock& block, std::size_t index,
     return true;
 }
 
+// The size policy's no-growth budget, in machine instructions rather than bytes
+// because the IR does not know the target's encoding.
+//
+// Removing the callee removes its prologue and epilogue: at least six
+// instructions on every backend here (frame push, frame setup, frame teardown,
+// frame pop, return, and one stack adjustment; the argument-home stores and any
+// save/restore pairs only add to the saving). Each removed call site also
+// removes its CALL instruction — one instruction, one word. Against that, a body
+// cloned into a caller that already had the callee's call inlined once adds one
+// more copy per extra call site, so the budget is
+//
+//     (sites - 1) * body_instructions <= sites + 6
+//
+// with `body_instructions` charged the largest machine expansion the backends
+// produce for each IR instruction. The bound is deliberately pessimistic: every
+// arithmetic operation is charged two operand loads, the operation and a result
+// store, which is the slot form a cloned value can land in.
+constexpr std::size_t kInlineFrameInstructions = 6;
+constexpr std::size_t kSizeInlineMaxCallSites = 8;
+
+bool size_bounded_type(TypePtr type) {
+    if (!type) {
+        return true;
+    }
+    switch (type->kind) {
+    case TypeKind::Void:
+    case TypeKind::Pointer:
+    case TypeKind::Function:
+        return true;
+    case TypeKind::Integer:
+        // A 64-bit integer is lowered as a low/high pair, which more than
+        // doubles an operation's expansion.
+        return type->bits <= 32;
+    case TypeKind::Float:
+        return type->bits <= 64;
+    default:
+        // Array, struct, union: an aggregate copy is a sequence, not one
+        // instruction.
+        return false;
+    }
+}
+
+// Machine instructions one cloned IR instruction can add, or nullopt when the
+// lowering is unbounded enough that the budget cannot answer for it. The numbers
+// are upper bounds; the cost model is documented on kInlineFrameInstructions.
+std::optional<std::size_t> size_instruction_cost(const Instruction& instruction) {
+    if (!size_bounded_type(instruction.type)) {
+        return std::nullopt;
+    }
+    for (const auto* operand : instruction.operands) {
+        if (operand && !size_bounded_type(operand->type)) {
+            return std::nullopt;
+        }
+    }
+    if (instruction.opcode == Opcode::Alloca) {
+        // A frame slot is reserved by the prologue; the instruction itself
+        // materialises an address.
+        return 3;
+    }
+    switch (instruction.opcode) {
+    case Opcode::Add:
+    case Opcode::Sub:
+    case Opcode::Mul:
+    case Opcode::And:
+    case Opcode::Or:
+    case Opcode::Xor:
+    case Opcode::Shl:
+    case Opcode::LShr:
+    case Opcode::AShr:
+    // Division and remainder are not trapping here: they are executed on the
+    // cloned path exactly as often as before, because only the copy count
+    // changes, so their instruction cost is bounded like the other arithmetic.
+    case Opcode::UDiv:
+    case Opcode::SDiv:
+    case Opcode::URem:
+    case Opcode::SRem:
+    case Opcode::FAdd:
+    case Opcode::FSub:
+    case Opcode::FMul:
+    case Opcode::FDiv:
+        return 4;
+    case Opcode::ICmp:
+    case Opcode::FCmp:
+        return 4;
+    case Opcode::Load:
+        return 2;
+    case Opcode::Store:
+        return 3;
+    case Opcode::GetElementPtr:
+        return 3;
+    case Opcode::Trunc:
+    case Opcode::ZExt:
+    case Opcode::SExt:
+    case Opcode::FPTrunc:
+    case Opcode::FPExt:
+    case Opcode::FPToUI:
+    case Opcode::FPToSI:
+    case Opcode::UIToFP:
+    case Opcode::SIToFP:
+    case Opcode::BitCast:
+    case Opcode::PtrToInt:
+    case Opcode::IntToPtr:
+        return 3;
+    default:
+        // Select lowers to a branch and two moves; an aggregate or intrinsic
+        // copy is a sequence; anything else is not charged for by this budget.
+        return std::nullopt;
+    }
+}
+
+std::optional<std::size_t> size_body_cost(const Function& callee) {
+    const auto& block = callee.blocks.front();
+    std::size_t total = 0;
+    for (const auto& instruction : block->instructions) {
+        if (!instruction || is_terminator(instruction->opcode)) {
+            continue;
+        }
+        const auto cost = size_instruction_cost(*instruction);
+        if (!cost) {
+            return std::nullopt;
+        }
+        total += *cost;
+    }
+    return total;
+}
+
+// The size policy: every call site of a callee whose copies fit the removing
+// side's budget. One call site always fits, because the body only relocates and
+// the frame and the CALL disappear.
+bool size_policy_allows(const Function& callee, std::size_t sites) {
+    if (sites == 0 || sites > kSizeInlineMaxCallSites) {
+        return false;
+    }
+    // One call site cannot grow the text: the body moves rather than being
+    // duplicated, and the CALL, the frame and the descriptor disappear. No cost
+    // model is needed, so a body the budget cannot price (a 64-bit operation, a
+    // select) is still inlined here.
+    if (sites == 1) {
+        return true;
+    }
+    const auto body = size_body_cost(callee);
+    if (!body) {
+        return false;
+    }
+    const std::size_t added = (sites - 1) * *body;
+    const std::size_t saved = sites + kInlineFrameInstructions;
+    return added <= saved;
+}
+
 }  // namespace
 
-PassChange inline_small_functions(Module& module) {
+PassChange inline_small_functions(Module& module, InlinePolicy policy) {
     PassChange change;
+    const std::size_t max_body =
+        policy == InlinePolicy::Size ? 64 : 12;
     bool changed = true;
     while (changed) {
         changed = false;
         for (const auto& function : module.functions()) {
-            if (!function || !is_inlineable(*function)) {
+            if (!function || !is_inlineable(*function, max_body)) {
                 continue;
             }
-            if (call_sites(module, function.get()) != 1 ||
-                reference_count(module, function.get()) != 1) {
-                continue;
-            }
-            for (const auto& caller : module.functions()) {
-                if (!caller || caller->declaration || caller.get() == function.get()) {
+            const auto total_sites = call_sites(module, function.get());
+            const auto external_sites =
+                call_sites(module, function.get(), function.get());
+            const auto self_sites = total_sites - external_sites;
+            if (policy == InlinePolicy::Speed) {
+                if (total_sites != 1 ||
+                    reference_count(module, function.get()) != 1) {
                     continue;
                 }
-                bool inlined = false;
-                for (const auto& block : caller->blocks) {
-                    if (!block) {
-                        continue;
-                    }
-                    for (std::size_t index = 0; index < block->instructions.size();
-                         ++index) {
-                        auto* call = block->instructions[index].get();
-                        if (!call || call->opcode != Opcode::Call ||
-                            call->operands.empty() ||
-                            call->operands.front() != function.get()) {
-                            continue;
-                        }
-                        if (inline_at(module, *block, index, *function)) {
-                            ++change.functions_inlined;
-                            if (call_sites(module, function.get()) == 0) {
-                                function->blocks.clear();
-                                function->declaration = true;
-                            }
-                            inlined = true;
-                            changed = true;
-                            break;
-                        }
-                    }
-                    if (inlined) {
-                        break;
-                    }
+            } else {
+                // A recursive callee is not inlined: its call sites cannot all
+                // disappear, so a partial inline would spend the budget without
+                // the frame saving it was counted against.
+                if (self_sites != 0) {
+                    continue;
                 }
-                if (inlined) {
+                if (reference_count(module, function.get()) != total_sites ||
+                    referenced_by_global(module, function.get()) ||
+                    !size_policy_allows(*function, total_sites)) {
+                    continue;
+                }
+            }
+            // Inline every call site of the callee, rescanning after each one
+            // because the inserted body moves the indices behind it.
+            std::size_t inlined = 0;
+            for (;;) {
+                const auto site =
+                    find_call_site(module, function.get(), function.get());
+                if (!site) {
                     break;
                 }
+                if (!inline_at(module, *site->block, site->index, *function)) {
+                    break;
+                }
+                ++inlined;
+                ++change.functions_inlined;
+            }
+            if (inlined == 0) {
+                continue;
+            }
+            changed = true;
+            // A caller that is itself a call site cannot keep a dangling call:
+            // if every site was inlined the definition has no user left, and
+            // the module drops it so the backend emits no frame for it.
+            if (call_sites(module, function.get()) == 0) {
+                function->blocks.clear();
+                function->declaration = true;
             }
         }
     }

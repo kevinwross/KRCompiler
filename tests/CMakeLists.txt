@@ -7576,7 +7576,153 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DOUT_O2=${KRC_TEST_OUTPUT_DIR}/level_o2.s
                 -DOUT_O2_AGAIN=${KRC_TEST_OUTPUT_DIR}/level_o2b.s
                 -DOUT_OS=${KRC_TEST_OUTPUT_DIR}/level_os.s
+                -DOUT_OS_AGAIN=${KRC_TEST_OUTPUT_DIR}/level_osb.s
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckLevelIdentity.cmake)
+
+    # `-Os` is a size tier, not another name for `-O2`: its `.text` must not be
+    # larger than `-O2`'s, and on a fixture built to exercise the policy it must
+    # be strictly smaller. The fixture runs at both levels in the executed rows
+    # below, so the smaller text is also a correct program.
+    add_test(NAME krc_os_size_c
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_c
+                -DLEVEL_BASELINE=-O2
+                -DLEVEL_CANDIDATE=-Os
+                -DEXPECT_SMALLER=ON
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+
+    add_test(NAME krc_os_size_cpp
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.cpp
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_cpp
+                -DLEVEL_BASELINE=-O2
+                -DLEVEL_CANDIDATE=-Os
+                -DEXPECT_SMALLER=ON
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+
+    # On the 64 KiB KR16 target `-Os` also removes a reload of a value its own
+    # store just wrote; the object is the measurement, so the check asks for
+    # --emit-object.
+    add_test(NAME krc_os_size_kr16
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
+                -DKRC_TARGET=kr16
+                -DEMIT_OBJECT=ON
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_kr16
+                -DLEVEL_BASELINE=-O2
+                -DLEVEL_CANDIDATE=-Os
+                -DEXPECT_SMALLER=ON
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+
+    add_test(NAME krc_determinism_os_object
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
+                -DKRC_ARGS=-Os
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_os1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_os2.kro
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+
+    # The size rows above prove the text shrank; these prove the program the
+    # smaller text expresses still runs. Every level is linked and executed for
+    # the C fixture, and the C++ fixture runs at the two levels whose text is
+    # compared, so a size change cannot silently alter behaviour.
+    foreach(os_size_level IN ITEMS o0 o1 o2 os)
+        if(os_size_level STREQUAL "os")
+            set(os_size_flag "-Os")
+        elseif(os_size_level STREQUAL "o2")
+            set(os_size_flag "-O2")
+        elseif(os_size_level STREQUAL "o1")
+            set(os_size_flag "-O1")
+        else()
+            set(os_size_flag "-O0")
+        endif()
+        add_test(NAME krc_link_os_size_${os_size_level}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
+                    -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                    -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                    -DLEVEL=${os_size_flag}
+                    -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_level}_linked.kr32
+                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+        if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+            add_test(NAME krc_run_os_size_${os_size_level}
+                COMMAND ${CMAKE_COMMAND}
+                        -DVM=${KRC_KR32_VM}
+                        -DIMAGE=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_level}_linked.kr32
+                        -DEXPECT_EXIT=0
+                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+            set_tests_properties(krc_run_os_size_${os_size_level} PROPERTIES
+                DEPENDS krc_link_os_size_${os_size_level})
+        endif()
+    endforeach()
+
+    foreach(os_size_level IN ITEMS o2 os)
+        if(os_size_level STREQUAL "os")
+            set(os_size_flag "-Os")
+        else()
+            set(os_size_flag "-O2")
+        endif()
+        add_test(NAME krc_link_os_size_cpp_${os_size_level}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.cpp
+                    -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                    -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                    -DLEVEL=${os_size_flag}
+                    -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/os_size_cpp_${os_size_level}_linked.kr32
+                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+        if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+            add_test(NAME krc_run_os_size_cpp_${os_size_level}
+                COMMAND ${CMAKE_COMMAND}
+                        -DVM=${KRC_KR32_VM}
+                        -DIMAGE=${KRC_TEST_OUTPUT_DIR}/os_size_cpp_${os_size_level}_linked.kr32
+                        -DEXPECT_EXIT=0
+                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+            set_tests_properties(krc_run_os_size_cpp_${os_size_level} PROPERTIES
+                DEPENDS krc_link_os_size_cpp_${os_size_level})
+        endif()
+    endforeach()
+    # The same fixture as a single-unit KR16 image at `-Os`, so the 16-bit size
+    # pass is executed as well as measured.
+    add_test(NAME krc_kr16_os_size_image
+        COMMAND $<TARGET_FILE:krc> -c --target=kr16 -Os
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c"
+                -o "${KRC_TEST_OUTPUT_DIR}/kr16_os_size.kr16")
+    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
+        add_test(NAME krc_run_kr16_os_size
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR16_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_os_size.kr16
+                    -DEXPECT_EXIT=0
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
+        set_tests_properties(krc_run_kr16_os_size PROPERTIES
+            DEPENDS krc_kr16_os_size_image)
+    endif()
+
+    # The size policy is off on KR216 and KR232: IR inlining there can widen an
+    # address encoding as the caller's frame grows, which a fixture sweep measured
+    # as growth on two files per target. These rows pin the resulting contract —
+    # `-Os` text is not larger than `-O2`'s, which here means identical.
+    foreach(os_size_target IN ITEMS kr216 kr232)
+        add_test(NAME krc_os_size_${os_size_target}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_arguments.cpp
+                    -DKRC_TARGET=${os_size_target}
+                    -DEMIT_OBJECT=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_target}
+                    -DLEVEL_BASELINE=-O2
+                    -DLEVEL_CANDIDATE=-Os
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+    endforeach()
 
     add_test(NAME krc_determinism_object
         COMMAND ${CMAKE_COMMAND}

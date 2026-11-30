@@ -67,3 +67,89 @@ TEST_CASE("A second call site prevents inlining") {
     const auto change = inline_small_functions(fixture.module);
     CHECK(change.functions_inlined == 0);
 }
+
+TEST_CASE("The size policy inlines a second call site that fits its budget") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    IRBuilder builder(fixture.module.types());
+    auto* entry = fixture.caller->blocks.front().get();
+    entry->instructions.pop_back();
+    builder.set_insert_point(entry);
+    auto* second = builder.create_call(fixture.callee,
+                                       {fixture.module.constant_int(i32, 1)}, i32,
+                                       "second");
+    builder.create_ret(second);
+    const auto change =
+        inline_small_functions(fixture.module, InlinePolicy::Size);
+    CHECK(change.functions_inlined == 2);
+    CHECK(fixture.callee->declaration);
+    CHECK(fixture.caller->blocks.front()->instructions.size() == 3);
+    std::string error;
+    CHECK(Verifier().verify(fixture.module, error));
+}
+
+TEST_CASE("The size policy inlines a single-call site the budget cannot price") {
+    // A 64-bit operation is refused for a multi-call-site inline because the
+    // budget cannot bound its expansion, but one call site cannot grow the text:
+    // the body moves and the frame goes, so it is still inlined.
+    Module module{krc::target::TargetId::Kr32};
+    const auto i64 = module.types().int_type(64);
+    auto* callee = module.add_function(
+        "wide", module.types().function_type(i64, {i64, i64}), Linkage::Internal);
+    auto* left = callee->add_parameter(i64, "left");
+    auto* right = callee->add_parameter(i64, "right");
+    auto* callee_entry = callee->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(callee_entry);
+    auto* sum = builder.create_add(left, right, "sum");
+    builder.create_ret(sum);
+
+    auto* caller = module.add_function(
+        "caller", module.types().function_type(i64, {}), Linkage::External);
+    auto* caller_entry = caller->add_block("entry");
+    builder.set_insert_point(caller_entry);
+    auto* call = builder.create_call(
+        callee, {module.constant_int(i64, 1), module.constant_int(i64, 2)}, i64,
+        "result");
+    builder.create_ret(call);
+
+    const auto change =
+        inline_small_functions(module, InlinePolicy::Size);
+    CHECK(change.functions_inlined == 1);
+    CHECK(callee->declaration);
+    std::string error;
+    CHECK(Verifier().verify(module, error));
+}
+
+TEST_CASE("The size policy refuses copies that would outgrow the calls") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    IRBuilder builder(fixture.module.types());
+    // Three operations in the body: at two call sites one extra copy costs more
+    // than the two CALL instructions and the removed frame.
+    auto* callee_entry = fixture.callee->blocks.front().get();
+    callee_entry->instructions.pop_back();
+    builder.set_insert_point(callee_entry);
+    auto* first = builder.create_add(fixture.callee->parameters.front().get(),
+                                     fixture.module.constant_int(i32, 1), "first");
+    auto* second = builder.create_add(first, fixture.module.constant_int(i32, 1),
+                                      "second");
+    auto* third = builder.create_add(second, fixture.module.constant_int(i32, 1),
+                                     "third");
+    builder.create_ret(third);
+
+    auto* caller_entry = fixture.caller->blocks.front().get();
+    caller_entry->instructions.pop_back();
+    builder.set_insert_point(caller_entry);
+    auto* a = builder.create_call(fixture.callee,
+                                  {fixture.module.constant_int(i32, 1)}, i32, "a");
+    auto* b = builder.create_call(fixture.callee,
+                                  {fixture.module.constant_int(i32, 2)}, i32, "b");
+    auto* sum = builder.create_add(a, b, "sum");
+    builder.create_ret(sum);
+
+    const auto change =
+        inline_small_functions(fixture.module, InlinePolicy::Size);
+    CHECK(change.functions_inlined == 0);
+    CHECK_FALSE(fixture.callee->declaration);
+}

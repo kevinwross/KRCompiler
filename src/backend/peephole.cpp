@@ -724,6 +724,174 @@ std::string coalesce_load_moves(std::string_view assembly) {
     return result;
 }
 
+// Register numbers and data flow of one emitted KR32 line, shared by the text
+// passes that need the CFG: `machine::build_control_flow` takes the analyzer, so
+// the same reading of a line has to serve both the pass that removes a dead move
+// and the size pass that coalesces a producer into one.
+namespace {
+
+int kr32_register_number(std::string_view text) {
+    text = trim(text);
+    if (text.size() < 2 || text.front() != 'R') {
+        return -1;
+    }
+    int value = 0;
+    for (std::size_t index = 1; index < text.size(); ++index) {
+        if (text[index] < '0' || text[index] > '9') {
+            return -1;
+        }
+        value = value * 10 + (text[index] - '0');
+    }
+    return value < 16 ? value : -1;
+}
+
+std::vector<int> kr32_registers_in(std::string_view text) {
+    std::vector<int> regs;
+    for (std::size_t at = 0; at + 1 < text.size(); ++at) {
+        if (text[at] != 'R' ||
+            (at > 0 && text[at - 1] >= 'A' && text[at - 1] <= 'Z')) {
+            continue;
+        }
+        std::size_t end = at + 1;
+        while (end < text.size() && text[end] >= '0' && text[end] <= '9') {
+            ++end;
+        }
+        if (end == at + 1) {
+            continue;
+        }
+        const auto number =
+            kr32_register_number(text.substr(at, end - at));
+        if (number >= 0) {
+            regs.push_back(number);
+        }
+        at = end - 1;
+    }
+    return regs;
+}
+
+// `precise` adds the one fact the prologue/epilogue needs: a stack adjustment
+// takes an immediate and reads no register. Without it every block that ends in
+// an epilogue looks as if it reads all sixteen registers, which is conservative
+// enough for the dead-move pass it was written for but hides every value in the
+// block before it. The size pass opts in; the existing pass keeps its historical
+// reading so its output does not change.
+machine::InstructionFlow kr32_instruction_flow(std::string_view raw, bool precise) {
+    machine::InstructionFlow flow;
+    const auto text = trim(raw);
+    const auto space = text.find_first_of(" \t");
+    const auto mnemonic =
+        space == std::string_view::npos ? text : text.substr(0, space);
+    const auto comma = text.find(',');
+    const auto first = space == std::string_view::npos
+                           ? std::string_view{}
+                           : trim(text.substr(
+                                 mnemonic.size(),
+                                 comma == std::string_view::npos
+                                     ? std::string_view::npos
+                                     : comma - mnemonic.size()));
+    const auto rest = comma == std::string_view::npos
+                          ? std::string_view{}
+                          : text.substr(comma + 1);
+    if (precise && (mnemonic == "ADJSP" || mnemonic == "NOP")) {
+        return flow;
+    }
+    if (mnemonic == "MOV") {
+        const int destination = kr32_register_number(first);
+        if (destination >= 0) {
+            flow.defs.push_back(destination);
+        }
+        for (const auto reg : kr32_registers_in(rest)) {
+            flow.uses.push_back(reg);
+        }
+        return flow;
+    }
+    if (mnemonic.rfind("LOAD", 0) == 0 || mnemonic == "LEA") {
+        const int destination = kr32_register_number(first);
+        if (destination >= 0) {
+            flow.defs.push_back(destination);
+        }
+        for (const auto reg : kr32_registers_in(rest)) {
+            flow.uses.push_back(reg);
+        }
+        return flow;
+    }
+    if (mnemonic.rfind("STORE", 0) == 0) {
+        for (const auto reg : kr32_registers_in(text)) {
+            flow.uses.push_back(reg);
+        }
+        return flow;
+    }
+    if (mnemonic == "CALL") {
+        // R0-R3 carry scalar arguments; R4 carries the hidden aggregate-return
+        // destination, and an indirect call reads its target from R5
+        // (docs/abi.md, KR32).
+        for (int reg = 0; reg <= 5; ++reg) {
+            flow.uses.push_back(reg);
+        }
+        for (int reg = 0; reg <= 6; ++reg) {
+            flow.defs.push_back(reg);
+        }
+        for (int reg = 12; reg <= 15; ++reg) {
+            flow.defs.push_back(reg);
+        }
+        return flow;
+    }
+    if (mnemonic == "RET") {
+        flow.uses = {0, 1};
+        flow.falls_through = false;
+        return flow;
+    }
+    if (mnemonic == "HALT") {
+        flow.uses = {0};
+        flow.falls_through = false;
+        return flow;
+    }
+    if (mnemonic == "JMP" || mnemonic == "BRA" ||
+        (mnemonic.size() > 1 && mnemonic.front() == 'J')) {
+        if (space != std::string_view::npos) {
+            flow.targets.emplace_back(trim(text.substr(space)));
+        }
+        flow.falls_through = mnemonic != "JMP" && mnemonic != "BRA";
+        return flow;
+    }
+    if (mnemonic == "CMP" || mnemonic.rfind("PUSH", 0) == 0) {
+        for (const auto reg : kr32_registers_in(text)) {
+            flow.uses.push_back(reg);
+        }
+        return flow;
+    }
+    if (mnemonic.rfind("POP", 0) == 0) {
+        const int destination = kr32_register_number(first);
+        if (destination >= 0) {
+            flow.defs.push_back(destination);
+        }
+        return flow;
+    }
+    const bool arithmetic =
+        mnemonic == "ADD" || mnemonic == "SUB" || mnemonic == "MUL" ||
+        mnemonic == "DIVS" || mnemonic == "DIVU" || mnemonic == "MODS" ||
+        mnemonic == "MODU" || mnemonic == "AND" || mnemonic == "OR" ||
+        mnemonic == "XOR" || mnemonic == "SHL" || mnemonic == "SHR" ||
+        mnemonic == "SAR" || mnemonic == "NEG" || mnemonic == "NOT";
+    if (arithmetic) {
+        const int destination = kr32_register_number(first);
+        if (destination >= 0) {
+            flow.defs.push_back(destination);
+        }
+        for (const auto reg : kr32_registers_in(text)) {
+            flow.uses.push_back(reg);
+        }
+        return flow;
+    }
+    // Unknown instruction: every register may be read.
+    for (int reg = 0; reg <= 15; ++reg) {
+        flow.uses.push_back(reg);
+    }
+    return flow;
+}
+
+}  // namespace
+
 std::string remove_dead_moves_across_blocks(std::string_view assembly) {
     std::istringstream input{std::string(assembly)};
     std::string line;
@@ -731,152 +899,8 @@ std::string remove_dead_moves_across_blocks(std::string_view assembly) {
     while (std::getline(input, line)) {
         lines.push_back(line);
     }
-    const auto register_number = [](std::string_view text) {
-        text = trim(text);
-        if (text.size() < 2 || text.front() != 'R') {
-            return -1;
-        }
-        int value = 0;
-        for (std::size_t index = 1; index < text.size(); ++index) {
-            if (text[index] < '0' || text[index] > '9') {
-                return -1;
-            }
-            value = value * 10 + (text[index] - '0');
-        }
-        return value < 16 ? value : -1;
-    };
-    const auto registers_in = [&](std::string_view text) {
-        std::vector<int> regs;
-        for (std::size_t at = 0; at + 1 < text.size(); ++at) {
-            if (text[at] != 'R' || (at > 0 && text[at - 1] >= 'A' &&
-                                                text[at - 1] <= 'Z')) {
-                continue;
-            }
-            std::size_t end = at + 1;
-            while (end < text.size() && text[end] >= '0' && text[end] <= '9') {
-                ++end;
-            }
-            if (end == at + 1) {
-                continue;
-            }
-            const auto number = register_number(text.substr(at, end - at));
-            if (number >= 0) {
-                regs.push_back(number);
-            }
-            at = end - 1;
-        }
-        return regs;
-    };
-    const auto analyze = [&](std::string_view raw) {
-        machine::InstructionFlow flow;
-        const auto text = trim(raw);
-        const auto space = text.find_first_of(" \t");
-        const auto mnemonic =
-            space == std::string_view::npos ? text : text.substr(0, space);
-        const auto comma = text.find(',');
-        const auto first = space == std::string_view::npos
-                               ? std::string_view{}
-                               : trim(text.substr(
-                                     mnemonic.size(),
-                                     comma == std::string_view::npos
-                                         ? std::string_view::npos
-                                         : comma - mnemonic.size()));
-        const auto rest = comma == std::string_view::npos
-                              ? std::string_view{}
-                              : text.substr(comma + 1);
-        if (mnemonic == "MOV") {
-            const int destination = register_number(first);
-            if (destination >= 0) {
-                flow.defs.push_back(destination);
-            }
-            for (const auto reg : registers_in(rest)) {
-                flow.uses.push_back(reg);
-            }
-            return flow;
-        }
-        if (mnemonic.rfind("LOAD", 0) == 0 || mnemonic == "LEA") {
-            const int destination = register_number(first);
-            if (destination >= 0) {
-                flow.defs.push_back(destination);
-            }
-            for (const auto reg : registers_in(rest)) {
-                flow.uses.push_back(reg);
-            }
-            return flow;
-        }
-        if (mnemonic.rfind("STORE", 0) == 0) {
-            for (const auto reg : registers_in(text)) {
-                flow.uses.push_back(reg);
-            }
-            return flow;
-        }
-        if (mnemonic == "CALL") {
-            // R0-R3 carry scalar arguments; R4 carries the hidden
-            // aggregate-return destination, and an indirect call reads its
-            // target from R5 (docs/abi.md, KR32).
-            for (int reg = 0; reg <= 5; ++reg) {
-                flow.uses.push_back(reg);
-            }
-            for (int reg = 0; reg <= 6; ++reg) {
-                flow.defs.push_back(reg);
-            }
-            for (int reg = 12; reg <= 15; ++reg) {
-                flow.defs.push_back(reg);
-            }
-            return flow;
-        }
-        if (mnemonic == "RET") {
-            flow.uses = {0, 1};
-            flow.falls_through = false;
-            return flow;
-        }
-        if (mnemonic == "HALT") {
-            flow.uses = {0};
-            flow.falls_through = false;
-            return flow;
-        }
-        if (mnemonic == "JMP" || mnemonic == "BRA" ||
-            (mnemonic.size() > 1 && mnemonic.front() == 'J')) {
-            if (space != std::string_view::npos) {
-                flow.targets.emplace_back(trim(text.substr(space)));
-            }
-            flow.falls_through = mnemonic != "JMP" && mnemonic != "BRA";
-            return flow;
-        }
-        if (mnemonic == "CMP" || mnemonic.rfind("PUSH", 0) == 0) {
-            for (const auto reg : registers_in(text)) {
-                flow.uses.push_back(reg);
-            }
-            return flow;
-        }
-        if (mnemonic.rfind("POP", 0) == 0) {
-            const int destination = register_number(first);
-            if (destination >= 0) {
-                flow.defs.push_back(destination);
-            }
-            return flow;
-        }
-        const bool arithmetic =
-            mnemonic == "ADD" || mnemonic == "SUB" || mnemonic == "MUL" ||
-            mnemonic == "DIVS" || mnemonic == "DIVU" || mnemonic == "MODS" ||
-            mnemonic == "MODU" || mnemonic == "AND" || mnemonic == "OR" ||
-            mnemonic == "XOR" || mnemonic == "SHL" || mnemonic == "SHR" ||
-            mnemonic == "SAR" || mnemonic == "NEG" || mnemonic == "NOT";
-        if (arithmetic) {
-            const int destination = register_number(first);
-            if (destination >= 0) {
-                flow.defs.push_back(destination);
-            }
-            for (const auto reg : registers_in(text)) {
-                flow.uses.push_back(reg);
-            }
-            return flow;
-        }
-        // Unknown instruction: every register may be read.
-        for (int reg = 0; reg <= 15; ++reg) {
-            flow.uses.push_back(reg);
-        }
-        return flow;
+    const auto analyze = [](std::string_view raw) {
+        return kr32_instruction_flow(raw, false);
     };
     auto flow = machine::build_control_flow(lines, analyze);
     machine::compute_liveness(flow);
@@ -892,7 +916,7 @@ std::string remove_dead_moves_across_blocks(std::string_view assembly) {
                 const int destination =
                     comma == std::string_view::npos
                         ? -1
-                        : register_number(
+                        : kr32_register_number(
                               text.substr(4, comma - 4));
                 if (destination >= 0 && destination != 7 &&
                     live.find(destination) == live.end()) {
@@ -911,6 +935,192 @@ std::string remove_dead_moves_across_blocks(std::string_view assembly) {
     std::string result;
     for (std::size_t index = 0; index < lines.size(); ++index) {
         if (dead[index]) {
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string coalesce_producer_moves(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto analyze = [](std::string_view raw) {
+        return kr32_instruction_flow(raw, true);
+    };
+    auto flow = machine::build_control_flow(lines, analyze);
+    machine::compute_liveness(flow);
+
+    // Operand text without the trailing comment, so a comment that names a
+    // register cannot make the pass reach a wrong conclusion. Control flow and
+    // the intervening-instruction checks use the whole line, where a mention is
+    // a reason to stop rather than a fact to read.
+    const auto code_of = [](std::string_view text) {
+        const auto semicolon = text.find(';');
+        return semicolon == std::string_view::npos ? text : text.substr(0, semicolon);
+    };
+    const auto mnemonic_of = [](std::string_view text) {
+        text = trim(text);
+        const auto space = text.find_first_of(" \t");
+        return space == std::string_view::npos ? text : text.substr(0, space);
+    };
+    const auto first_operand_of = [](std::string_view text) {
+        text = trim(text);
+        const auto space = text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            return std::string_view{};
+        }
+        auto rest = trim(text.substr(space));
+        const auto comma = rest.find(',');
+        return trim(rest.substr(0, comma));
+    };
+    const auto mentions = [](std::string_view text, std::string_view reg) {
+        for (auto at = text.find(reg); at != std::string_view::npos;
+             at = text.find(reg, at + reg.size())) {
+            const bool before_ok =
+                at == 0 || !(text[at - 1] >= '0' && text[at - 1] <= '9');
+            const auto after = at + reg.size();
+            const bool after_ok =
+                after >= text.size() || !(text[after] >= '0' && text[after] <= '9');
+            if (before_ok && after_ok) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto is_control_flow = [](std::string_view mnemonic) {
+        return mnemonic == "CALL" || mnemonic == "RET" || mnemonic == "HALT" ||
+               mnemonic == "JMP" || mnemonic == "BRA" ||
+               (mnemonic.size() > 1 &&
+                (mnemonic.front() == 'J' || mnemonic.front() == 'B'));
+    };
+    // The KR32 three-operand integer operations, i.e. the ones whose destination
+    // is not also read in place. `CMP`, `PUSH`, `POP`, `LOAD`, `LEA`, `MOV` are
+    // handled (or not attempted) by other passes.
+    const auto is_alu_producer = [](std::string_view mnemonic) {
+        return mnemonic == "ADD" || mnemonic == "SUB" || mnemonic == "MUL" ||
+               mnemonic == "DIV" || mnemonic == "DIVS" || mnemonic == "MOD" ||
+               mnemonic == "MODS" || mnemonic == "AND" || mnemonic == "OR" ||
+               mnemonic == "XOR" || mnemonic == "SHL" || mnemonic == "SHR" ||
+               mnemonic == "SAR" || mnemonic == "MULH" || mnemonic == "MULHU";
+    };
+
+    // The register liveness after each instruction line, from the same fixed
+    // point the dead-move pass uses.
+    std::vector<std::set<int>> live_after(lines.size());
+    for (const auto& block : flow.blocks) {
+        std::set<int> live(block.live_out.begin(), block.live_out.end());
+        for (auto position = block.instructions.size(); position-- > 0;) {
+            const auto index = block.instructions[position];
+            live_after[index] = live;
+            const auto effects = analyze(trim(lines[index]));
+            for (const auto def : effects.defs) {
+                live.erase(def);
+            }
+            for (const auto use : effects.uses) {
+                live.insert(use);
+            }
+        }
+    }
+
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (const auto& block : flow.blocks) {
+        for (std::size_t position = 0; position < block.instructions.size();
+             ++position) {
+            const auto index = block.instructions[position];
+            const auto move = trim(code_of(lines[index]));
+            if (move.rfind("MOV ", 0) != 0) {
+                continue;
+            }
+            const auto comma = move.find(',');
+            if (comma == std::string_view::npos) {
+                continue;
+            }
+            const int destination = kr32_register_number(move.substr(4, comma - 4));
+            const int source = kr32_register_number(move.substr(comma + 1));
+            if (destination < 0 || destination > 3 || source < 12 || source > 15 ||
+                destination == source) {
+                continue;
+            }
+            if (live_after[index].find(source) != live_after[index].end()) {
+                continue;
+            }
+            const std::string destination_text = "R" + std::to_string(destination);
+            const std::string source_text = "R" + std::to_string(source);
+            for (std::size_t back = position; back-- > 0;) {
+                const auto candidate_index = block.instructions[back];
+                const auto candidate = trim(code_of(lines[candidate_index]));
+                if (candidate.empty()) {
+                    continue;
+                }
+                const auto mnemonic = mnemonic_of(candidate);
+                if (is_control_flow(mnemonic)) {
+                    break;
+                }
+                if (mentions(candidate, source_text)) {
+                    // The first instruction after the move that mentions the
+                    // scratch must define it without reading it, and must be a
+                    // three-operand ALU operation. The producer may read the
+                    // destination: it writes it after reading its operands.
+                    if (!is_alu_producer(mnemonic) ||
+                        first_operand_of(candidate) != source_text) {
+                        break;
+                    }
+                    const auto comma_at = candidate.find(',');
+                    if (comma_at == std::string_view::npos ||
+                        mentions(candidate.substr(comma_at), source_text)) {
+                        break;
+                    }
+                } else {
+                    // Nothing between the producer and the move may touch the
+                    // destination: its earlier value must survive until the move
+                    // replaced it.
+                    if (mentions(candidate, destination_text)) {
+                        break;
+                    }
+                    continue;
+                }
+                // Rewrite the destination token in place, keeping indentation
+                // and any trailing comment.
+                const auto raw = lines[candidate_index];
+                const auto mnemonic_start = raw.find_first_not_of(" \t");
+                const auto space = mnemonic_start == std::string::npos
+                                       ? std::string::npos
+                                       : raw.find_first_of(" \t", mnemonic_start);
+                if (space == std::string::npos) {
+                    break;
+                }
+                const auto operand_start = raw.find_first_not_of(" \t", space);
+                const auto operand_end =
+                    operand_start == std::string::npos
+                        ? std::string::npos
+                        : raw.find_first_of(",; \t", operand_start);
+                if (operand_start == std::string::npos ||
+                    operand_end == std::string::npos) {
+                    break;
+                }
+                replacements[candidate_index] = raw;
+                replacements[candidate_index].replace(
+                    operand_start, operand_end - operand_start, destination_text);
+                dead[index] = true;
+                break;
+            }
+        }
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
             continue;
         }
         result += lines[index];
@@ -2017,6 +2227,106 @@ std::string remove_redundant_jumps(std::string_view assembly) {
             if (label_name(lines[next]) == target) {
                 dead[index] = true;
             }
+        }
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string forward_kr16_store_loads(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    // `ST [SP+2], R1` and `LD R0, [SP+2]`, with the subword forms matching each
+    // other. The address spelling must be identical, so two frame bases are
+    // never confused.
+    const auto parse_store = [](std::string_view text, std::string& address,
+                                std::string& reg, bool& subword) {
+        text = trim(text);
+        if (text.rfind("ST ", 0) == 0) {
+            subword = false;
+            text.remove_prefix(3);
+        } else if (text.rfind("STB ", 0) == 0) {
+            subword = true;
+            text.remove_prefix(4);
+        } else {
+            return false;
+        }
+        const auto comma = text.find(',');
+        if (comma == std::string_view::npos) {
+            return false;
+        }
+        address = std::string(trim(text.substr(0, comma)));
+        reg = std::string(trim(text.substr(comma + 1)));
+        return !address.empty() && !reg.empty();
+    };
+    const auto parse_load = [](std::string_view text, std::string& address,
+                               std::string& reg, bool& subword) {
+        text = trim(text);
+        if (text.rfind("LD ", 0) == 0) {
+            subword = false;
+            text.remove_prefix(3);
+        } else if (text.rfind("LDB ", 0) == 0) {
+            subword = true;
+            text.remove_prefix(4);
+        } else {
+            return false;
+        }
+        const auto comma = text.find(',');
+        if (comma == std::string_view::npos) {
+            return false;
+        }
+        reg = std::string(trim(text.substr(0, comma)));
+        address = std::string(trim(text.substr(comma + 1)));
+        return !address.empty() && !reg.empty();
+    };
+    std::vector<bool> dead(lines.size(), false);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        std::string address;
+        std::string reg;
+        bool subword = false;
+        if (!parse_store(lines[index], address, reg, subword)) {
+            continue;
+        }
+        std::size_t next = index + 1;
+        while (next < lines.size()) {
+            const auto text = trim(lines[next]);
+            if (text.empty() || is_comment(text)) {
+                ++next;
+                continue;
+            }
+            if (is_label(text)) {
+                const auto name = label_name(text);
+                const bool entry_label =
+                    name.size() > 6 &&
+                    name.compare(name.size() - 6, 6, ".entry") == 0;
+                if (name.rfind(".Ldbg.", 0) == 0 || entry_label) {
+                    ++next;
+                    continue;
+                }
+            }
+            break;
+        }
+        if (next >= lines.size()) {
+            continue;
+        }
+        std::string load_address;
+        std::string load_reg;
+        bool load_subword = false;
+        if (parse_load(lines[next], load_address, load_reg, load_subword) &&
+            load_address == address && load_reg == reg &&
+            load_subword == subword) {
+            dead[next] = true;
         }
     }
     std::string result;

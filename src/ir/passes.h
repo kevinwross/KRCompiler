@@ -37,14 +37,36 @@ struct PassChange {
 // takes the count modulo the word size instead.
 [[nodiscard]] PassChange constant_folding(Module& module);
 
-// Inlines a leaf function with one basic block and one call site in the module.
-// The callee must take and return scalar values and contain no call, alloca,
-// phi, invoke, landing pad, or variadic convention. The body is cloned at the
-// call site, parameters are replaced by arguments, and the call result is
-// replaced by the cloned return value. This is deliberately narrow: it removes
-// the call-frame and argument-move cost without duplicating a body at several
-// call sites.
-[[nodiscard]] PassChange inline_small_functions(Module& module);
+// How `inline_small_functions` decides that inlining is worth doing. The two
+// levels have contradictory goals, so they use different budgets rather than one
+// knob: `-O2` optimises for the call site it removes, `-Os` for the bytes it
+// moves.
+enum class InlinePolicy {
+    // `-O2`: a single-call-site leaf is always worth inlining because the call,
+    // the callee's prologue/epilogue and its metadata all disappear while the
+    // body only relocates. A body cloned at a second call site is not considered,
+    // so the policy cannot duplicate a body.
+    Speed,
+    // `-Os`: the same single-call-site rule, plus a strict no-growth budget for a
+    // body used at several call sites. The budget compares the instructions the
+    // extra copies add against the instructions the calls and the removed
+    // prologue/epilogue save, charging every IR instruction the largest expansion
+    // the backends produce for it. A body that does not fit is not inlined. The
+    // size policy also accepts a larger single-call-site body (64 IR instructions
+    // instead of 12), because that inline cannot grow the text.
+    Size,
+};
+
+// Inlines a leaf function with one basic block. The callee must take and return
+// scalar values and contain no call, phi, invoke, landing pad, or variadic
+// convention. The body is cloned at the call site, parameters are replaced by
+// arguments, and the call result is replaced by the cloned return value.
+//
+// `InlinePolicy::Speed` (the default) inlines only a function with one call site
+// in the module. `InlinePolicy::Size` inlines every call site of a callee that
+// fits its no-growth budget; see the enum.
+[[nodiscard]] PassChange inline_small_functions(Module& module,
+                                               InlinePolicy policy = InlinePolicy::Speed);
 
 // E2: local common-subexpression elimination, which is copy propagation over the
 // values an expression produces. Two instructions in the **same block** that

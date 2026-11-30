@@ -328,6 +328,62 @@ TEST_CASE("load coalescing includes address materialisation") {
     CHECK(output.find("MOV R11, R10") == std::string::npos);
 }
 
+TEST_CASE("size coalescing folds a producer into a return move") {
+    const auto input = std::string(".Lf.entry:\n"
+                                   ".Ldbg.f.0:\n"
+                                   "        LOAD R0, [R7 + 8]\n"
+                                   "        LOAD R1, [R7 + 12]\n"
+                                   "        ADD R12, R0, R1\n"
+                                   ".Ldbg.f.1:\n"
+                                   "        MOV R0, R12\n"
+                                   ".Lf.ret:\n"
+                                   "        ADJSP #24\n"
+                                   "        POP R7\n"
+                                   "        RET\n");
+    const auto output = krc::backend::coalesce_producer_moves(input);
+    CHECK(output.find("ADD R0, R0, R1") != std::string::npos);
+    CHECK(output.find("MOV R0, R12") == std::string::npos);
+}
+
+TEST_CASE("size coalescing keeps a producer read after the move") {
+    const auto input = std::string("        ADD R12, R0, R1\n"
+                                   "        MOV R2, R12\n"
+                                   "        STORE R12, [R7 + 8]\n"
+                                   "        RET\n");
+    const auto output = krc::backend::coalesce_producer_moves(input);
+    CHECK(output.find("ADD R12, R0, R1") != std::string::npos);
+    CHECK(output.find("MOV R2, R12") != std::string::npos);
+}
+
+TEST_CASE("size coalescing keeps a move whose destination is read between") {
+    const auto input = std::string("        ADD R12, R0, R1\n"
+                                   "        LOAD R1, [R0]\n"
+                                   "        MOV R0, R12\n"
+                                   "        RET\n");
+    const auto output = krc::backend::coalesce_producer_moves(input);
+    CHECK(output.find("ADD R12, R0, R1") != std::string::npos);
+    CHECK(output.find("MOV R0, R12") != std::string::npos);
+}
+
+TEST_CASE("kr16 size forwarding drops a reload of the stored register") {
+    const auto input = std::string("    ST [SP+0], R0\n"
+                                   ".Ldbg.f.1:\n"
+                                   "    LD R0, [SP+0]\n"
+                                   "    RET\n");
+    const auto output = krc::backend::forward_kr16_store_loads(input);
+    CHECK(output.find("LD R0, [SP+0]") == std::string::npos);
+    CHECK(output.find("ST [SP+0], R0") != std::string::npos);
+}
+
+TEST_CASE("kr16 size forwarding keeps a reload across a branch target") {
+    const auto input = std::string("    ST [SP+0], R0\n"
+                                   ".Lf.join:\n"
+                                   "    LD R0, [SP+0]\n"
+                                   "    RET\n");
+    const auto output = krc::backend::forward_kr16_store_loads(input);
+    CHECK(output.find("LD R0, [SP+0]") != std::string::npos);
+}
+
 TEST_CASE("load coalescing includes arithmetic results") {
     const auto input = std::string("        ADD R10, R11, #4\n"
                                    "        MOV R12, R10\n"

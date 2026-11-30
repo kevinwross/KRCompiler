@@ -29,6 +29,13 @@ enum class OptimizationLevel {
     return level == OptimizationLevel::O2 || level == OptimizationLevel::Os;
 }
 
+// Whether a level runs the size-only text passes after the shared pipeline.
+// `-Os` adds byte-removing rewrites that `-O2` does not run yet; the plan's
+// contract keeps `-O2`'s emitted text unchanged until they are measured there.
+[[nodiscard]] constexpr bool favors_size(OptimizationLevel level) {
+    return level == OptimizationLevel::Os;
+}
+
 // Removes identity and zero-strength operations from backend assembly. The pass
 // is deliberately textual: it only rewrites exact three-operand/immediate forms
 // that the KR32 backend emits. This is lowering, so it runs at every level.
@@ -57,6 +64,23 @@ enum class OptimizationLevel {
     std::string_view assembly);
 
 [[nodiscard]] std::string coalesce_store_addresses(std::string_view assembly);
+
+// `-Os` only: rewrites `ALU Rscratch,...; MOV Rarg,Rscratch` into the ALU writing
+// Rarg directly and drops the move, when Rarg's earlier value is neither read nor
+// written between the two and Rscratch is dead after the move. The emitter
+// computes a value in a scratch register (R12-R15) and copies it to an argument
+// or return register (R0-R3) once per computed value; the copy is a word that the
+// size tier does not need. Data flow comes from the shared text CFG, so a scratch
+// that is live out of the block is not touched.
+[[nodiscard]] std::string coalesce_producer_moves(std::string_view assembly);
+
+// `-Os` only: removes a KR16 `LD Rd,[SP+k]` (or `LDB`) that reads back the value
+// `ST [SP+k],Rd` (or `STB`) just wrote, when only `.Ldbg` line labels or the
+// IR-entry `.entry` label sit between them. No other instruction, label or
+// branch may intervene, so the load cannot be reached except by the store. A
+// different destination register is left alone: replacing the load with a `MOV`
+// would cost the same two bytes.
+[[nodiscard]] std::string forward_kr16_store_loads(std::string_view assembly);
 
 // Folds `MOV D,S` or `ADD D,S,#off`, followed only by constant moves that do
 // not touch S or D, into `LOAD/STORE ..., [S+off]`. The setup is removed only

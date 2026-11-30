@@ -1103,6 +1103,13 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
             }
         }
     }
+    if (favors_size(level_)) {
+        // `-Os` only: the emitter copies every computed value out of its scratch
+        // register into an argument or return register. The copy is a word per
+        // value that the size tier does not need, so it is folded into the
+        // producer's destination.
+        text = coalesce_producer_moves(text);
+    }
     return text;
 }
 
