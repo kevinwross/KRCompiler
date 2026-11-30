@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T14:55:00-08:00 — stdlib slice gate (Windows + Linux), family gate and ARM64
+Revision: b530b72 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1178/1178
+windows-msvc-release  PASS 1178/1178
+linux-gcc-debug       PASS 855/855
+linux-gcc-release     PASS krc_tests 453/453  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 855/855
+linux-sanitize        PASS 855/855
+family gate           PASS 20/20  (krcompiler debug+release 1178, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1177/1177 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,160 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: full standard-library coverage (documented subset in docs/stdlib.md); member overload resolution and the `= default` copy-assignment rule are being fixed as appended priorities 18 and 22; the earlier host-dependent and conservative-limit notes still apply
+
+This gate covers priority 14: `std::vector` gains `insert(position, value)`, `erase(position)` and `erase(first, last)`, with the element shift lowered through the element assignment and destructor and a counted fixture covering middle/front/end insertion, reallocation, returned iterators and aliased insertion on KR32 and KR232. `docs/stdlib.md` re-scopes the shipped subset, records the four unreachable `<string>` declarations and the front-end member-overload defect that causes them, and names the next slices. No ABI, object or symbol format changed. The stdlib audit also produced priority 22 (member overload resolution) and the string-header catalogue, both recorded in the goal.
+
+
 2026-11-30T13:45:00-08:00 — fail-closed external-header policy gate (Windows + Linux), family gate and ARM64
 Revision: ad34cb9 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
 
