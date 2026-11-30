@@ -269,3 +269,13 @@ Recorded retroactively from the lead session's run of `../kr232/scripts/check-ar
 - Next: nothing pending
 
 All four entries were taken from `../kr232/scripts/check-arm64.ps1` runs by the lead session against the pushed revisions; the script resolves its own build on BitWhiz and does not inspect the local working tree.
+
+## 2026-11-29T23:45:00-08:00 — master @ 70886d6
+
+- Host: BitWhiz (Raspberry Pi 5, Debian 13 trixie, aarch64)
+- Range: after the by-value aggregate ABI, template-bound type-name fix and KDBG v1.2
+- Docs-only: no
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1060/1060 (one fewer than Windows: the conditional `krc_run_aggregate_argument_ownership_kr216` row is not registered on this host because no kr216 emulator is resolved); kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 5870 assertions, 0 failed
+- Next: nothing pending
