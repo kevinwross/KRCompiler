@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T13:45:00-08:00 — fail-closed external-header policy gate (Windows + Linux), family gate and ARM64
+Revision: ad34cb9 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1175/1175
+windows-msvc-release  PASS 1175/1175
+linux-gcc-debug       PASS 854/854
+linux-gcc-release     PASS krc_tests 452/452  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 854/854
+linux-sanitize        PASS 854/854
+family gate           PASS 20/20  (krcompiler debug+release 1175, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1174/1174 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,146 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: external header trees are covered only when the caller passes --root-map (deliberate fail-closed policy); dynamic function-pointer noexcept targets remain documented as not enforced; the conservative frame-model refusals noted in ADR 0069
+
+This gate covers priority 7: in remap mode the compiler now classifies every recorded path and refuses, naming the path and the remedy, when an absolute path is covered by no --root-map or --source-root; the opt-out --record-absolute-paths restores the old recording for callers that need it. Five rows pin header-derived object identity under two external roots for KR32/KR232, the refusal, the opt-out and relative-path compatibility; before the change the same unmapped compile succeeded with different bytes per root. No object, symbol or debug format changed. The run used the fail-closed push script after the family gate, and BitWhiz wrote its own log entry again.
+
+
 2026-11-30T13:11:00-08:00 — external-header fail-closed policy (Windows debug; two-location build identity, not a two-host run)
 Revision: 37463d3 plus the uncommitted priority-7 working tree (no commit made)
 
