@@ -97,6 +97,28 @@ std::size_t call_sites(const Module& module, const Function* callee,
     return count;
 }
 
+// A global initializer can name a function without any instruction mentioning
+// it — a vtable slot or a callback table. Clearing such a definition would leave
+// a dangling symbol, so a reference count has to include these references: the
+// instruction scan below cannot see them.
+bool referenced_by_global(const Module& module, const Value* function) {
+    for (const auto& global : module.globals()) {
+        if (!global || !global->initializer) {
+            continue;
+        }
+        if (global->initializer->kind == ValueKind::ConstantAddressArray) {
+            const auto* addresses =
+                static_cast<const ConstantAddressArray*>(global->initializer);
+            for (const auto* element : addresses->elements) {
+                if (element == function) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 std::size_t reference_count(const Module& module, const Function* callee) {
     std::size_t count = 0;
     for (const auto& function : module.functions()) {
@@ -119,30 +141,10 @@ std::size_t reference_count(const Module& module, const Function* callee) {
             }
         }
     }
-    return count;
-}
-
-// A global initializer can name a function without any instruction mentioning
-// it — a vtable slot or a callback table. Clearing such a definition would leave
-// a dangling symbol, and a size-inlined callee is deleted, so the size policy
-// refuses these. (The `-O2` policy keeps its historical behaviour: this is a
-// pre-existing gap recorded for the owner, not a change here.)
-bool referenced_by_global(const Module& module, const Value* function) {
-    for (const auto& global : module.globals()) {
-        if (!global || !global->initializer) {
-            continue;
-        }
-        if (global->initializer->kind == ValueKind::ConstantAddressArray) {
-            const auto* addresses =
-                static_cast<const ConstantAddressArray*>(global->initializer);
-            for (const auto* element : addresses->elements) {
-                if (element == function) {
-                    return true;
-                }
-            }
-        }
+    if (referenced_by_global(module, callee)) {
+        ++count;
     }
-    return false;
+    return count;
 }
 
 std::optional<CallSite> find_call_site(const Module& module,
@@ -199,12 +201,22 @@ void replace_uses(Module& module, const Value* from, Value* to) {
 }
 
 bool inline_at(Module& module, BasicBlock& block, std::size_t index,
-               const Function& callee) {
+               const Function& callee, std::size_t& clone_serial) {
     auto* call = block.instructions[index].get();
     if (!call || call->opcode != Opcode::Call ||
         call->operands.size() != callee.parameters.size() + 1) {
         return false;
     }
+
+    // A clone keeps a name so the dump can print it and so two inlined copies of
+    // the same source value are told apart. The name is qualified by the callee
+    // (which says where the value came from) and a module-wide serial (which
+    // makes it unique); both are functions of the module, never of an address.
+    const auto clone_name = [&](const Instruction& source) {
+        const std::string base = source.name.empty() ? std::string{"tmp"} : source.name;
+        return callee.name + "." + base + ".inline." +
+               std::to_string(clone_serial++);
+    };
 
     std::unordered_map<const Value*, Value*> remap;
     for (std::size_t parameter = 0; parameter < callee.parameters.size();
@@ -230,7 +242,10 @@ bool inline_at(Module& module, BasicBlock& block, std::size_t index,
         }
         auto clone = std::make_unique<Instruction>(*instruction);
         clone->parent = &block;
-        clone->name.clear();
+        // A void instruction has no result to name; a value-producing one must
+        // not print as a bare `%`.
+        clone->name = clone->type && !is_void(clone->type) ? clone_name(*instruction)
+                                                           : std::string{};
         clone->incoming.clear();
         clone->successors.clear();
         clone->switch_cases.clear();
@@ -407,6 +422,11 @@ PassChange inline_small_functions(Module& module, InlinePolicy policy) {
     PassChange change;
     const std::size_t max_body =
         policy == InlinePolicy::Size ? 64 : 12;
+    // Clone names carry this serial, so they are unique within the module and
+    // stable for the same input. It survives the fixed-point iterations below,
+    // which is what keeps an earlier inline's names from colliding with a later
+    // one's.
+    std::size_t clone_serial = 0;
     bool changed = true;
     while (changed) {
         changed = false;
@@ -419,6 +439,9 @@ PassChange inline_small_functions(Module& module, InlinePolicy policy) {
                 call_sites(module, function.get(), function.get());
             const auto self_sites = total_sites - external_sites;
             if (policy == InlinePolicy::Speed) {
+                // `reference_count` also counts a name in a global initializer,
+                // so a callee whose only surviving reference is a vtable or a
+                // callback table is not inlined and cleared.
                 if (total_sites != 1 ||
                     reference_count(module, function.get()) != 1) {
                     continue;
@@ -431,7 +454,6 @@ PassChange inline_small_functions(Module& module, InlinePolicy policy) {
                     continue;
                 }
                 if (reference_count(module, function.get()) != total_sites ||
-                    referenced_by_global(module, function.get()) ||
                     !size_policy_allows(*function, total_sites)) {
                     continue;
                 }
@@ -445,7 +467,8 @@ PassChange inline_small_functions(Module& module, InlinePolicy policy) {
                 if (!site) {
                     break;
                 }
-                if (!inline_at(module, *site->block, site->index, *function)) {
+                if (!inline_at(module, *site->block, site->index, *function,
+                               clone_serial)) {
                     break;
                 }
                 ++inlined;

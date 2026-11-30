@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "ir/ir.h"
 #include "ir/passes.h"
@@ -119,6 +120,58 @@ TEST_CASE("The size policy inlines a single-call site the budget cannot price") 
     CHECK(callee->declaration);
     std::string error;
     CHECK(Verifier().verify(module, error));
+}
+
+TEST_CASE("A clone keeps a source-qualified name") {
+    Fixture fixture;
+    const auto change = inline_small_functions(fixture.module);
+    CHECK(change.functions_inlined == 1);
+    const auto& instructions = fixture.caller->blocks.front()->instructions;
+    REQUIRE(!instructions.empty());
+    // The callee's one value was `%sum`; the clone names where it came from and
+    // that it is an inlined copy, so the dump prints a name rather than a bare
+    // `%`.
+    CHECK(instructions.front()->name == "inc.sum.inline.0");
+}
+
+TEST_CASE("Each cloned instruction keeps a distinct name") {
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    IRBuilder builder(fixture.module.types());
+    auto* entry = fixture.caller->blocks.front().get();
+    entry->instructions.pop_back();
+    builder.set_insert_point(entry);
+    auto* second = builder.create_call(fixture.callee,
+                                       {fixture.module.constant_int(i32, 1)}, i32,
+                                       "second");
+    builder.create_ret(second);
+    const auto change = inline_small_functions(fixture.module, InlinePolicy::Size);
+    CHECK(change.functions_inlined == 2);
+    std::vector<std::string> clones;
+    for (const auto& instruction : entry->instructions) {
+        if (instruction->name.find(".inline.") != std::string::npos) {
+            clones.push_back(instruction->name);
+        }
+    }
+    REQUIRE(clones.size() == 2);
+    CHECK(clones[0] != clones[1]);
+}
+
+TEST_CASE("A global initializer reference prevents speed inlining") {
+    // The vtable-shaped case: a global writes the callee's address into the
+    // module's data, so clearing the definition after inlining would leave the
+    // initializer naming a symbol with no body.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto words = fixture.module.types().array_type(i32, 1);
+    auto* table = fixture.module.add_global("table", words, true, 4);
+    table->initializer =
+        fixture.module.constant_address_array(words, {fixture.callee});
+    const auto change = inline_small_functions(fixture.module);
+    CHECK(change.functions_inlined == 0);
+    CHECK_FALSE(fixture.callee->declaration);
+    std::string error;
+    CHECK(Verifier().verify(fixture.module, error));
 }
 
 TEST_CASE("The size policy refuses copies that would outgrow the calls") {

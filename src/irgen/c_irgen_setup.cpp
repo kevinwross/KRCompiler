@@ -49,7 +49,7 @@ std::unique_ptr<ir::Module> CIRGen::generate() {
         if (instance_members_.count(function) != 0 && !lifecycle) {
             // Left as a declaration until something refers to it.
             function->declaration = true;
-            pending_bodies_.emplace(function, definition);
+            pending_bodies_.emplace_back(function, definition);
             continue;
         }
         generate_function(*definition, function);
@@ -1273,6 +1273,7 @@ ir::TypePtr CIRGen::map_record(const frontend::RecordInfo& record) {
     const auto forward = module_->types().struct_forward(name);
     record_types_.emplace(&record, forward);
     ir_records_[forward] = &record;
+    record_order_.push_back(&record);
 
     std::vector<ir::TypePtr> fields;
     std::vector<std::string> field_names;
@@ -2167,8 +2168,7 @@ void CIRGen::clone_inherited_methods() {
     }
     std::vector<std::pair<ir::Function*, const frontend::AstNode*>> additions;
     std::vector<std::pair<ir::Function*, const frontend::RecordInfo*>> class_additions;
-    for (const auto& [type, record] : ir_records_) {
-        static_cast<void>(type);
+    for (const auto* record : record_order_) {
         if (!record || !record->base || record->base->kind != frontend::TypeKind::Record ||
             !record->base->record) {
             continue;

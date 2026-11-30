@@ -2964,6 +2964,18 @@ add_test(NAME krc_link_catch_copy_terminate
                 "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c")
     set_tests_properties(krc_c_dump_ir PROPERTIES PASS_REGULAR_EXPRESSION "define i32 @main")
 
+    # An inlined clone used to be dumped with an empty name: its result printed as
+    # a statement with no `%name =` and every use as a bare `%`. `-Os`'s inliner
+    # clones `add_one` and `sum3` into `main`, so the dump exercises the path; the
+    # check also requires a clone-qualified name to be present, which keeps the row
+    # honest if the inlining policy ever stops firing.
+    add_test(NAME krc_dump_ir_clone_names
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
+                -DKRC_ARGS=-Os
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckIrDumpNames.cmake)
+
     add_test(NAME krc_c_emit_hello_asm
         COMMAND ${CMAKE_COMMAND} "-DKRC=$<TARGET_FILE:krc>"
                 "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c"
@@ -3445,6 +3457,17 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_template_functions PROPERTIES
             DEPENDS krc_link_template_functions)
+        foreach(global_init_level IN ITEMS o2 os)
+            add_test(NAME krc_run_global_initializer_reference_${global_init_level}
+                COMMAND ${CMAKE_COMMAND}
+                        -DVM=${KRC_KR32_VM}
+                        -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_initializer_reference_${global_init_level}_linked.kr32
+                        -DEXPECT_EXIT=0
+                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+            set_tests_properties(krc_run_global_initializer_reference_${global_init_level}
+                PROPERTIES
+                    DEPENDS krc_link_global_initializer_reference_${global_init_level})
+        endforeach()
         add_test(NAME krc_run_thread_local_storage
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -5063,6 +5086,30 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inline_class_two_tu_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkTwo.cmake)
+
+    # A virtual method whose only reference is a global initializer must survive
+    # the inliner (priority 17). The vtable's initializer is the one place its
+    # address is written and the call through a base pointer is indirect; if the
+    # inliner cleared the body the vtable word would name a symbol with no
+    # definition, so the link itself is the check. The executed rows are inside
+    # the KR32 VM block below.
+    foreach(global_init_level IN ITEMS o2 os)
+        if(global_init_level STREQUAL "os")
+            set(global_init_flag "-Os")
+        else()
+            set(global_init_flag "-O2")
+        endif()
+        add_test(NAME krc_link_global_initializer_reference_${global_init_level}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_initializer_reference.cpp
+                    -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                    -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                    -DLEVEL=${global_init_flag}
+                    -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_initializer_reference_${global_init_level}_linked.kr32
+                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    endforeach()
 
     add_test(NAME krc_link_if_constexpr_discard
         COMMAND ${CMAKE_COMMAND}
@@ -7910,6 +7957,67 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism1_linked.kr16
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism2_linked.kr16
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckLinkDeterminism.cmake)
+
+    # The repeat-compile defect (priority 15): inherited-method clones were created
+    # in the iteration order of a pointer-keyed map, so two runs of the same binary
+    # laid `.text` out differently. These four fixtures were the known failures;
+    # each `CheckObjectDeterminism` row runs `krc -c` in two separate processes and
+    # compares the object bytes. `class_template_signature.cpp` and `std_array.cpp`
+    # compile with the default level, which is how the sysroot-remap work found
+    # them.
+    add_test(NAME krc_determinism_balanced_tree_o1
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier2/balanced-tree.cpp
+                -DKRC_ARGS=-O1
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree2.kro
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+
+    add_test(NAME krc_determinism_virtual_o0
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier2/virtual.cpp
+                -DKRC_ARGS=-O0
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_virtual1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_virtual2.kro
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+
+    add_test(NAME krc_determinism_class_template_signature
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/class_template_signature.cpp
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_class_template_signature1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_class_template_signature2.kro
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+
+    add_test(NAME krc_determinism_std_array
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/std_array.cpp
+                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_std_array1.kro
+                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_std_array2.kro
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+
+    # Fixtures the hunt over the whole C/C++ fixture set found to vary as well:
+    # every one of them names a class with a base and therefore built its
+    # inherited-method clones in the same address-keyed order.
+    foreach(determinism_extra
+            "balanced_tree.cpp"
+            "dynamic_cast_void.cpp"
+            "record_array_lazy.cpp"
+            "std_array_kr16.cpp"
+            "virtual_destructor_other.cpp")
+        get_filename_component(determinism_stem "${determinism_extra}" NAME_WE)
+        add_test(NAME krc_determinism_${determinism_stem}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/${determinism_extra}
+                    -DKRC_ARGS=-O1
+                    -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_${determinism_stem}1.kro
+                    -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_${determinism_stem}2.kro
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+    endforeach()
 
     add_test(NAME krc_debug_paths_relative
         COMMAND ${CMAKE_COMMAND}

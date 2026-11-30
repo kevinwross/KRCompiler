@@ -389,7 +389,13 @@ private:
     // A member of a class template instance is emitted when something calls it:
     // a body nothing uses must not be able to reject the program (ADR 0039).
     std::unordered_set<ir::Function*> instance_members_;
-    std::unordered_map<ir::Function*, const frontend::AstNode*> pending_bodies_;
+    // Declared order, not an address-keyed map: the fixed-point loop below
+    // generates every body it can reach in one pass, so this order decides the
+    // order the bodies are appended to `.text`. Iterating an unordered_map of
+    // `Function*` visits hash buckets in pointer order, which changes with the
+    // allocator's addresses and made otherwise identical compiles emit
+    // differently laid-out objects.
+    std::vector<std::pair<ir::Function*, const frontend::AstNode*>> pending_bodies_;
     std::unordered_set<ir::Function*> generated_pending_;
     [[nodiscard]] bool is_referenced(ir::Function* target) const;
     // A method by name, preferring the const overload when asked. A class that
@@ -528,6 +534,12 @@ private:
         default_constructors_;
     std::unordered_map<const frontend::RecordInfo*, ir::TypePtr> record_types_;
     std::unordered_map<const ir::Type*, const frontend::RecordInfo*> ir_records_;
+    // The mapping order of `ir_records_`, which is declaration order. A pass that
+    // iterates the records to decide what to emit must walk this instead of the
+    // pointer-keyed map: bucket order varies with the addresses the allocator
+    // hands out, so two identical compiles used to clone inherited methods into
+    // the module in a different order and lay out `.text` differently.
+    std::vector<const frontend::RecordInfo*> record_order_;
     std::unordered_map<std::string, std::unordered_map<std::string, ir::Function*>>
         class_methods_;
     std::unordered_map<const ir::Function*, const frontend::RecordInfo*> function_classes_;
