@@ -2019,6 +2019,15 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 out << "  ld r" << reg << ", #" << global->name << "\n";
                 return;
             }
+            // A function is an address too: a lambda converted to a function
+            // pointer, or any address-taken function, reaches here through the
+            // `bitcast` that types the pointer. Without this branch the value
+            // fell through to the slot lookup, found none, and materialised a
+            // literal zero, so the indirect call jumped to address 0.
+            if (value->kind == ir::ValueKind::Function) {
+                out << "  ld r" << reg << ", #" << value->name << "\n";
+                return;
+            }
             // An alloca's value is its address, which is FP-relative. A cast or a
             // member GEP built on an alloca reaches here, and reading a slot would
             // hand the caller the alloca's contents instead of its address.

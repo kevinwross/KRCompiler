@@ -563,7 +563,20 @@ std::string eliminate_dead_frame_stores(std::string_view assembly) {
         }
     }
 
-    auto flow = machine::build_control_flow(lines, analyze_slots);
+    // `analyze_slots` tracks only frame slots and has no branch model; a liveness
+    // pass over that straight-line view of a branch mis-reports a slot as dead in
+    // the arm that stores it and live only in the fall-through arm, so `x = a ?
+    // 42 : 1` lost the 42. The CFG needs the branch targets and the register
+    // effects from `analyze` together with the slot uses and defs, so combine
+    // them into one analyzer.
+    const auto analyze_flow = [](std::string_view raw) {
+        InstructionFlow flow = analyze(raw);
+        const InstructionFlow slots = analyze_slots(raw);
+        flow.uses.insert(flow.uses.end(), slots.uses.begin(), slots.uses.end());
+        flow.defs.insert(flow.defs.end(), slots.defs.begin(), slots.defs.end());
+        return flow;
+    };
+    auto flow = machine::build_control_flow(lines, analyze_flow);
     machine::compute_liveness(flow);
 
     // A store to a slot a debug record names is observable even when nothing in

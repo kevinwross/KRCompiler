@@ -2182,7 +2182,17 @@ void CIRGen::clone_inherited_methods() {
         for (const auto& [name, base_function] : base_methods_copy) {
             if (name == record->base->record->tag ||
                 name.starts_with(record->base->record->tag + "#") ||
+                name.starts_with("~") ||
                 derived_methods.contains(name)) {
+                // A destructor is not an inherited method. `mangle_method` names
+                // every destructor after its class, so cloning `~Base` into
+                // `Derived` claimed the name `Derived_dtor` and emitted a second
+                // definition of it beside the derived class's own destructor.
+                // The class's destructor -- its own or the synthesized
+                // `__krc_member_dtor_<Class>` -- is what the vtable slot and the
+                // `delete` lowering name; the clone was never the right target,
+                // and on a target whose linker resolves a duplicate weak symbol
+                // to the last definition it replaced the real body instead.
                 continue;
             }
             const auto body = bodies.find(base_function);
@@ -2198,14 +2208,6 @@ void CIRGen::clone_inherited_methods() {
             clone->debug_name = base_function->debug_name;
             derived_methods.emplace(name, clone);
             function_source_names_[clone] = name;
-            if (name.starts_with("~")) {
-                // A destructor inherited from the base is still a destructor,
-                // and keeps the base destructor's declared specification.
-                destructor_functions_.insert(clone);
-                if (noexcept_functions_.count(base_function) != 0) {
-                    noexcept_functions_.insert(clone);
-                }
-            }
             functions_[clone->name] = clone;
             additions.push_back({clone, body->second});
             class_additions.push_back({clone, record});

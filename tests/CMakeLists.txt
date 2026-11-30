@@ -911,15 +911,83 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
-        # The ADR 0068 dated amendment's indirect rows run on KR32 only. The
-        # indirect paths they exercise are broken on KR232 independently of the
-        # noexcept routing: `delete` through a virtual destructor slot does not
-        # reach the derived destructor (a probe that sets a global from it
-        # returns 2, not 11), and invoking a lambda through its function pointer
-        # traps at a null instruction. Both reproduce without this change and are
-        # recorded in implementation.md as pre-existing KR232 defects; the
-        # terminate contract itself is asserted on KR32 and at the IR level for
-        # both targets.
+        # The ADR 0068 dated amendment's indirect paths, now exercised on KR232
+        # too: deleting through the vtable's destructor slot runs the derived
+        # destructor, and a no-capture lambda called through its function pointer
+        # reaches the emitted body. Each pair links the image once and runs that
+        # image, so a link-only result cannot be mistaken for a semantic pass.
+        add_test(NAME krc_run_virtual_destructor_delete_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_destructor_delete.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_virtual_destructor_delete_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_lambda_function_pointer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_function_pointer.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_lambda_function_pointer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        # The terminate contract through the same two indirect paths: 134 is the
+        # uncaught-exception status, not the handler's value.
+        add_test(NAME krc_link_noexcept_virtual_destructor_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_virtual_destructor_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_virtual_destructor_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_noexcept_virtual_destructor_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_virtual_destructor_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_noexcept_virtual_destructor_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_noexcept_virtual_destructor_terminate_kr232)
+        add_test(NAME krc_link_noexcept_function_pointer_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_function_pointer_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_function_pointer_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_noexcept_function_pointer_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_function_pointer_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_noexcept_function_pointer_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_noexcept_function_pointer_terminate_kr232)
 
         # A goto out of a destructor scope or a catch handler runs those
         # cleanups on KR232 too; 42 only if every one happened.
@@ -2719,6 +2787,29 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_function_pointer_terminate_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # The two indirect paths the noexcept amendment routes through, without an
+    # exception: deleting through the vtable's destructor slot runs the derived
+    # destructor, and a no-capture lambda called through its function pointer
+    # reaches the emitted body. Both are 42 on every target.
+    add_test(NAME krc_link_virtual_destructor_delete
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_destructor_delete.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_delete_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_lambda_function_pointer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_function_pointer.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_function_pointer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # A record whose only special member is an in-class copy constructor is
     # non-trivial for a call (ADR 0066): the caller copies the parameter object
     # once, the copy recurses into nested members, the source is untouched, and
@@ -3306,6 +3397,26 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_noexcept_function_pointer_terminate PROPERTIES
             DEPENDS krc_link_noexcept_function_pointer_terminate)
+
+        # The plain indirect paths: a virtual delete runs the derived destructor
+        # and a lambda called through its function pointer returns the body's
+        # value. 42 only if both hold.
+        add_test(NAME krc_run_virtual_destructor_delete
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_delete_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_virtual_destructor_delete PROPERTIES
+            DEPENDS krc_link_virtual_destructor_delete)
+        add_test(NAME krc_run_lambda_function_pointer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/lambda_function_pointer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_lambda_function_pointer PROPERTIES
+            DEPENDS krc_link_lambda_function_pointer)
 
         # Copy-assignment selection: 42 only if every user operator ran exactly
         # once through its own scenario.
@@ -4403,7 +4514,13 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
         COMMAND $<TARGET_FILE:krc> --dump-ir
                 "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/derived_dtor_base.cpp")
     set_tests_properties(krc_derived_dtor_base_ir PROPERTIES
-        PASS_REGULAR_EXPRESSION "@Derived_dtor")
+        # A derived class that declares no destructor of its own has no
+        # `Derived_dtor` symbol: the synthesized member destructor runs the base
+        # destructor. The row used to accept a clone of the base body under that
+        # name, which is the name a declared derived destructor takes, so a
+        # declared one came out twice.
+        PASS_REGULAR_EXPRESSION "@__krc_member_dtor_Derived"
+        FAIL_REGULAR_EXPRESSION "@Derived_dtor")
 
     add_test(NAME krc_link_global_derived_dtor
         COMMAND ${CMAKE_COMMAND}

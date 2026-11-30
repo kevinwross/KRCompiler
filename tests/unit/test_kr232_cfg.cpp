@@ -220,6 +220,30 @@ TEST_CASE("KR232 keeps the pair when predecessor SP offsets differ") {
     CHECK(output.find("sub r8, #8") != std::string::npos);
 }
 
-
-
-
+TEST_CASE("KR232 keeps a frame store in one arm of a branch") {
+    // A ternary stores 42 in one arm and 1 in the other and loads the slot after
+    // the join. The dead-store pass built its CFG from a slot-only analyzer that
+    // recorded no branch targets, so both arms looked like straight-line
+    // fall-through and the first arm's store was judged dead.
+    const std::string input =
+        ".Lf:\n"
+        "  cmp r6, r7\n"
+        "  beq .Lthen\n"
+        "  bra .Lelse\n"
+        ".Lthen:\n"
+        "  ld r6, #42\n"
+        "  st [r13-20], r6\n"
+        "  bra .Ljoin\n"
+        ".Lelse:\n"
+        "  ld r6, #1\n"
+        "  st [r13-20], r6\n"
+        "  bra .Ljoin\n"
+        ".Ljoin:\n"
+        "  ld r2, [r13-20]\n"
+        "  leave #0\n"
+        "  ret\n";
+    const auto output = eliminate_dead_frame_stores(input);
+    CHECK(output.find("ld r6, #42") != std::string::npos);
+    CHECK(output.find("ld r6, #1") != std::string::npos);
+    CHECK(output.find("ld r2, [r13-20]") != std::string::npos);
+}

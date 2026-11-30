@@ -6,6 +6,7 @@
 
 #include "asm/kr32_assembler.h"
 #include "backend/kr16_backend.h"
+#include "backend/kr232_backend.h"
 #include "backend/kr32_backend.h"
 #include "doctest.h"
 #include "ir/ir.h"
@@ -78,6 +79,10 @@ Generated generate_cxx(std::string source) {
 
 Generated generate_kr216(std::string source) {
     return generate_for(std::move(source), krc::target::TargetId::Kr216, false);
+}
+
+Generated generate_cxx_kr232(std::string source) {
+    return generate_for(std::move(source), krc::target::TargetId::Kr232, true);
 }
 
 }  // namespace
@@ -2467,4 +2472,79 @@ int main() {
     REQUIRE(pad != nullptr);
     CHECK(block_calls(*pad, "__krc_eh_terminate"));
     CHECK(invoke_to(*generated.module, "Bomb_ctor_1_lvalue") != nullptr);
+}
+
+TEST_CASE("A virtual destructor is emitted once and delete names the derived member destructor") {
+    // A derived class that declares its own destructor must not also receive a
+    // clone of the base destructor: both are mangled `Derived_dtor`, and a target
+    // whose linker keeps the last weak definition made `delete` run the empty
+    // clone instead of the derived body.
+    const auto generated = generate_cxx_kr232(R"SRC(
+struct Base {
+    virtual ~Base() {}
+};
+static int status = 2;
+struct Derived : Base {
+    ~Derived() override { status = 11; }
+};
+int main() {
+    Base *object = new Derived();
+    delete object;
+    return status;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Exactly one definition of the derived destructor, and its body is the one
+    // the class declared.
+    const auto first = text.find("define weak void @Derived_dtor");
+    REQUIRE(first != std::string::npos);
+    CHECK(text.find("define weak void @Derived_dtor", first + 1) == std::string::npos);
+    const auto body_start = text.find('{', first);
+    const auto body_end = text.find("\n}", body_start);
+    REQUIRE(body_end != std::string::npos);
+    CHECK(text.substr(body_start, body_end - body_start).find("@status") !=
+          std::string::npos);
+    // The vtable's destructor slot names the derived member destructor, which
+    // runs the derived body and then the base body.
+    CHECK(text.find("[@_ZTIDerived, @__krc_member_dtor_Derived]") !=
+          std::string::npos);
+}
+
+TEST_CASE("KR232 materialises a lambda function pointer as the function's address") {
+    const auto generated = generate_cxx_kr232(R"SRC(
+int main() {
+    auto f = [] { return 1; };
+    int (*p)() = f;
+    return p() == 1 ? 42 : 1;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto ir = out.str();
+    // The IR names the lambda function as the pointer's value.
+    CHECK(ir.find("define internal i32 @__lambda_0()") != std::string::npos);
+    CHECK(ir.find("bitcast fn() -> i32 @__lambda_0 to ptr<fn() -> i32>") !=
+          std::string::npos);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    // The pointer store must carry the lambda's symbol. The backend used to fall
+    // through to a slot lookup, find none, and emit `ld r6, #0`, so the indirect
+    // call jumped to address zero.
+    CHECK(assembly->find("#__lambda_0") != std::string::npos);
+    CHECK(assembly->find("__lambda_0:") != std::string::npos);
 }
