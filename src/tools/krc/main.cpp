@@ -57,6 +57,7 @@ void print_usage(std::ostream& out) {
         << "  -o FILE                Output path\n"
         << "  -I DIR, -IDIR          Add an include search directory\n"
         << "  --sysroot DIR          Use DIR as the target sysroot\n"
+        << "  --source-root DIR      Record debug source paths relative to an absolute DIR\n"
         << "\n"
         << "Targets:\n"
         << "  kr32                   ILP32; C and C++\n"
@@ -227,7 +228,7 @@ int run_image(int argc, char** argv) {
                          "  --base=ADDR        Image base (default: the target's load address)\n"
                          "  --entry=NAME       Entry symbol (default _start)\n"
                          "  --flat             Write the raw image instead of a container\n"
-                         "  --source-root=DIR  Emit debug source paths relative to DIR\n"
+                         "  --source-root=DIR  Rewrite absolute debug source paths under DIR\n"
                          "  --map=FILE         Write the deterministic image map\n"
                          "  --sym=FILE         Write the kr32 symbol sidecar\n"
                          "  -l [FILE]          Write a listing (default <output>.lst)\n"
@@ -485,6 +486,7 @@ int main(int argc, char** argv) {
     bool rtti = true;
     std::string output_path;
     std::string sysroot_path = KRC_SYSROOT_DIR;
+    std::string source_root;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
@@ -635,6 +637,25 @@ int main(int argc, char** argv) {
             sysroot_path = std::string(argument.substr(10));
             continue;
         }
+        // The compile-time half of ADR 0020's source-path policy: the debug data
+        // this invocation produces records paths relative to DIR. The link stage
+        // accepts the same option, and passing it here only is what makes an
+        // object independent of the absolute root it was built from.
+        if (argument == "--source-root") {
+            if (i + 1 >= argc) {
+                return fail("--source-root requires an absolute directory");
+            }
+            source_root = argv[++i];
+            continue;
+        }
+        if (argument.starts_with("--source-root=")) {
+            source_root =
+                std::string(argument.substr(std::string_view("--source-root=").size()));
+            if (source_root.empty()) {
+                return fail("--source-root requires an absolute directory");
+            }
+            continue;
+        }
         if (argument == "-c") {
             emit_object = true;
             continue;
@@ -666,6 +687,29 @@ int main(int argc, char** argv) {
                     "' (expected kr32, kr16, kr216, kr232, or kr64)");
     }
     const auto& profile = krc::target::get_target(*target_id);
+
+    // The compile-time source-path policy (ADR 0020). A root that is not absolute
+    // cannot name the prefix of an absolute recorded path, and an input outside
+    // the root would keep its absolute form, so both are refused here rather than
+    // leaving an object that still depends on where it was built. A relative
+    // input is already portable and is copied unchanged.
+    if (!source_root.empty()) {
+        if (dump_symbols) {
+            return fail("--source-root applies to compilation and linking, not "
+                        "--dump-symbols");
+        }
+        if (!std::filesystem::path(source_root).is_absolute()) {
+            return fail("--source-root '" + source_root + "' must be an absolute path");
+        }
+        for (const auto& input : inputs) {
+            const std::filesystem::path path(input);
+            if (path.is_absolute() &&
+                frontend::rewrite_recorded_path(source_root, input) == input) {
+                return fail("--source-root '" + source_root + "' does not contain input '" +
+                            input + "'");
+            }
+        }
+    }
 
     // `--dump-symbols` takes the image as an ordinary input, so the documented
     // `krc --dump-symbols --json IMAGE` order works as well as `--dump-symbols
@@ -749,6 +793,10 @@ int main(int argc, char** argv) {
     options.rtti = rtti;
     options.optimize = optimization;
     options.include_paths = include_paths;
+    // The same option value reaches the linker for the KR16 image this verb
+    // links itself; the linker leaves the paths the compiler already made
+    // relative alone, so the two stages compose.
+    options.source_root = source_root;
     if (emit_assembly || emit_object) {
         options.stage = toolchain::Stage::Assembly;
     } else if (dump_ir || dump_stats) {

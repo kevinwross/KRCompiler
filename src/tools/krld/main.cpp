@@ -38,7 +38,7 @@ void print_usage(std::ostream& out) {
         << "  --sym=FILE, --sym FILE Write the kr32 symbol sidecar: the image sections\n"
         << "                         plus the CRC of its flat form (kr32 only)\n"
         << "  --layout=FILE          Place sections using NAME ADDRESS lines\n"
-        << "  --source-root=DIR      Emit debug source paths relative to DIR\n"
+        << "  --source-root=DIR      Rewrite absolute debug source paths under DIR\n"
         << "  --print-size           Print section addresses, sizes, and alignment\n"
         << "  --gc-sections          Drop unreachable .text.<name> sections\n"
         << "\n"

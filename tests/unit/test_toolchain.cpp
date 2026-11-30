@@ -141,25 +141,45 @@ TEST_CASE("Two sequential builds are byte-identical") {
 
 TEST_CASE("A root-remapped build is byte-identical for two host roots") {
     // Two hosts compile the same source at different absolute paths; each passes
-    // its own root, so both record `src/prog.c`. The image has to be the same:
-    // a section table that kept the pre-rewrite size would carry the length of
-    // the host path into the record and make the image (and its CRC) differ.
+    // its own root, so both record `src/prog.c`. The object has to be the same
+    // (the compile-time rewrite, ADR 0020) and the image has to be the same (the
+    // link-time rewrite): a section table that kept the pre-rewrite size would
+    // carry the length of the host path into the record and make the image differ.
     const std::string text =
         "int add(int a, int b) { return a + b; }\nint main() { return add(1, 2); }";
-    krc::toolchain::Options long_root;
-    long_root.source_root = "/host/one/very/long/checkout";
-    krc::toolchain::Options short_root;
-    short_root.source_root = "/host/two";
-    const auto first = krc::toolchain::build(
-        std::vector<krc::toolchain::Source>{
-            source("/host/one/very/long/checkout/src/prog.c", text)},
-        long_root);
-    const auto second = krc::toolchain::build(
-        std::vector<krc::toolchain::Source>{source("/host/two/src/prog.c", text)},
-        short_root);
-    REQUIRE_MESSAGE(first.ok, first.error);
-    REQUIRE_MESSAGE(second.ok, second.error);
-    CHECK(first.image == second.image);
+    const auto long_root = std::filesystem::current_path() / "host-one" / "very" /
+                           "long" / "checkout";
+    const auto short_root = std::filesystem::current_path() / "host-two";
+    krc::toolchain::Options long_options;
+    long_options.source_root = long_root.string();
+    krc::toolchain::Options short_options;
+    short_options.source_root = short_root.string();
+
+    const auto compile_object = [](const krc::toolchain::Source& unit,
+                                   const krc::toolchain::Options& options,
+                                   std::vector<std::uint8_t>& object) {
+        const auto compiled = krc::toolchain::compile(unit, options);
+        CHECK_MESSAGE(compiled.ok, compiled.error);
+        const auto assembled =
+            krc::toolchain::assemble(compiled.assembly, compiled.debug_info, options);
+        CHECK_MESSAGE(assembled.ok, assembled.error);
+        object = assembled.object;
+    };
+    const krc::toolchain::Source long_unit{(long_root / "src" / "prog.c").string(), text};
+    const krc::toolchain::Source short_unit{(short_root / "src" / "prog.c").string(), text};
+    std::vector<std::uint8_t> long_object;
+    std::vector<std::uint8_t> short_object;
+    compile_object(long_unit, long_options, long_object);
+    compile_object(short_unit, short_options, short_object);
+    CHECK(long_object == short_object);
+
+    const auto long_build =
+        krc::toolchain::build(std::vector<krc::toolchain::Source>{long_unit}, long_options);
+    const auto short_build =
+        krc::toolchain::build(std::vector<krc::toolchain::Source>{short_unit}, short_options);
+    REQUIRE_MESSAGE(long_build.ok, long_build.error);
+    REQUIRE_MESSAGE(short_build.ok, short_build.error);
+    CHECK(long_build.image == short_build.image);
 }
 
 TEST_CASE("A build from strings leaves the working directory empty") {

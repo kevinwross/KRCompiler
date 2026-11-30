@@ -113,8 +113,15 @@ struct Options {
     // Preprocessor definitions, each `NAME` or `NAME=VALUE`, applied after the
     // target's predefined macros.
     std::vector<std::string> defines;
-    // Applied by the linker's source-path rewrite before KDBG is built. Empty
-    // leaves the recorded paths unchanged.
+    // The root rewritten out of recorded source paths (ADR 0020). The compile
+    // stage applies it to every debug path it records -- the `.debug_info`
+    // bridge, the KR232 `.debug_line` directives and the KR216 label hash -- and
+    // to `source_name`; for that rewrite it must be an absolute directory, and a
+    // relative path is copied unchanged. The link stage applies the same option
+    // to the bridge records the linker merges, keeping its historical tolerance
+    // of a relative root. Compile runs first and writes relative paths, which the
+    // link stage leaves alone, so passing the same root at both stages is
+    // idempotent. Empty disables both rewrites.
     std::string source_root;
     // The translation unit's own name, recorded in the debug bridge so a debugger
     // can open the file. Empty records "assembly", which is what the kr232

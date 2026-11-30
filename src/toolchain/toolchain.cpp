@@ -281,9 +281,14 @@ AssembleResult assemble_impl(std::string_view assembly, std::string_view debug_i
         result.listing = std::move(assembled.listing);
     } else if (id == target::TargetId::Kr232) {
         asm_kr232::AssembledProgram assembled;
-        const std::string_view recorded = options.source_name.empty()
-                                             ? std::string_view("assembly")
-                                             : std::string_view(options.source_name);
+        // The recorded name is rewritten like every other debug path (ADR 0020).
+        // An empty name keeps the historical "assembly" placeholder rather than
+        // becoming a relative path under a root.
+        const std::string recorded =
+            options.source_name.empty()
+                ? std::string("assembly")
+                : frontend::rewrite_recorded_path(options.source_root,
+                                                  options.source_name);
         if (!asm_kr232::assemble(assembly, recorded, assembled, error, options.far_calls)) {
             result.error = "KR232 assembler: " + error;
             return result;
@@ -585,6 +590,20 @@ CompileResult compile(const Source& source, const Options& options) {
         result.error = "source has no name";
         return result;
     }
+    // The compile-time rewrite of recorded debug paths (ADR 0020) is lexical, so
+    // it needs an absolute root; anything else would map against a working
+    // directory the caller did not name. The link-time use of the same option
+    // keeps its historical relative-root behaviour.
+    if (!options.source_root.empty() &&
+        !std::filesystem::path(options.source_root).is_absolute()) {
+        frontend::SourceManager sources;
+        frontend::DiagnosticEngine diagnostics(sources);
+        diagnostics.report(frontend::Severity::Error,
+                           "source root '" + options.source_root +
+                               "' is not an absolute path");
+        finish_compile(result, diagnostics, sources);
+        return result;
+    }
     const auto id = to_target_id(options.target);
     const auto& profile = target::get_target(id);
     const auto level = optimization_level(options);
@@ -617,6 +636,7 @@ CompileResult compile(const Source& source, const Options& options) {
     }
 
     frontend::SourceManager sources;
+    sources.set_recorded_source_root(options.source_root);
     frontend::DiagnosticEngine diagnostics(sources);
     frontend::Preprocessor preprocessor(sources, diagnostics, profile,
                                         preprocessor_options(options));
@@ -768,7 +788,9 @@ CompileResult compile(const Source& source, const Options& options) {
             }
         }
     } else if (id == target::TargetId::Kr216) {
-        backend::Kr216Backend backend(*module, profile, level, options.source_name);
+        backend::Kr216Backend backend(
+            *module, profile, level,
+            frontend::rewrite_recorded_path(options.source_root, options.source_name));
         auto assembly = backend.emit(backend_error);
         if (!assembly) {
             diagnostics.report(frontend::Severity::Error,

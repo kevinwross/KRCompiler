@@ -42,7 +42,7 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
         const auto location =
             diagnostics_.source_manager().line_column(definition.location);
         function->definition.file =
-            std::string(diagnostics_.source_manager().file_name(definition.location));
+            diagnostics_.source_manager().recorded_file_name(definition.location);
         function->definition.line = location.line;
         function->definition.column = location.column;
     }
@@ -503,7 +503,8 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
     if (statement.location.valid()) {
         const auto line = diagnostics_.source_manager().line_column(statement.location);
         ir::DebugLocation location;
-        location.file = std::string(diagnostics_.source_manager().file_name(statement.location));
+        location.file =
+            diagnostics_.source_manager().recorded_file_name(statement.location);
         location.line = line.line;
         location.column = line.column;
         builder_.set_debug_location(std::move(location));

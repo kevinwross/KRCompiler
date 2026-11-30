@@ -8,6 +8,57 @@
 
 namespace krc::frontend {
 
+namespace {
+
+// The lexical components of a path, after `lexically_normal` has removed `.`
+// and `..` and collapsed repeated separators. Comparing components rather than
+// strings keeps `/root` from matching `/rootless`, and the comparison is exact
+// in every component (no case folding), so the result depends only on the two
+// spellings the caller gave.
+std::vector<std::string> components(const std::filesystem::path& path) {
+    std::vector<std::string> output;
+    for (const auto& part : path.lexically_normal()) {
+        // A trailing separator leaves an empty final filename; it names the same
+        // directory as the same path without one.
+        if (part.generic_string().empty()) {
+            continue;
+        }
+        output.push_back(part.generic_string());
+    }
+    return output;
+}
+
+}  // namespace
+
+std::string rewrite_recorded_path(std::string_view root, std::string_view path) {
+    if (root.empty() || path.empty()) {
+        return std::string(path);
+    }
+    const std::filesystem::path root_path(root);
+    const std::filesystem::path recorded(path);
+    // An already-relative path is portable as it stands, and an absolute path is
+    // the only kind a host root can name. Everything else is copied unchanged.
+    if (!root_path.is_absolute() || !recorded.is_absolute()) {
+        return std::string(path);
+    }
+    const auto root_components = components(root_path);
+    const auto path_components = components(recorded);
+    if (path_components.size() <= root_components.size() ||
+        !std::equal(root_components.begin(), root_components.end(),
+                    path_components.begin())) {
+        return std::string(path);
+    }
+    std::string relative;
+    for (std::size_t index = root_components.size(); index < path_components.size();
+         ++index) {
+        if (!relative.empty()) {
+            relative.push_back('/');
+        }
+        relative += path_components[index];
+    }
+    return relative;
+}
+
 SourceFile::SourceFile(std::uint32_t id, std::string name, std::string text)
     : id_(id), name_(std::move(name)), text_(std::move(text)) {
     line_starts_.push_back(0);
@@ -165,6 +216,14 @@ std::string_view SourceManager::file_name(SourceLocation location) const {
         return {};
     }
     return file(location.file_id).display_name(location.offset);
+}
+
+void SourceManager::set_recorded_source_root(std::string root) {
+    recorded_source_root_ = std::move(root);
+}
+
+std::string SourceManager::recorded_file_name(SourceLocation location) const {
+    return rewrite_recorded_path(recorded_source_root_, file_name(location));
 }
 
 void SourceManager::push_include(std::uint32_t file_id) {

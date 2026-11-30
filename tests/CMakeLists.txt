@@ -7635,6 +7635,59 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_paths.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDebugPaths.cmake)
 
+    # ADR 0020's compile-time build-root remap. The same source copied under two
+    # different absolute roots compiles to byte-identical objects: the recorded
+    # path is the root-relative one, and on KR232 that also means the assembly
+    # text the assembler hashes carries no host path. TARGET selects the
+    # debug-path mechanism the row covers: the bridge path (kr32), the backend's
+    # label hash (kr216), and the assembler's text hash (kr232).
+    foreach(remap_target kr32 kr216 kr232)
+        add_test(NAME krc_build_root_remap_${remap_target}_object
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/build_root_remap_${remap_target}
+                    -DMODE=object
+                    -DKRC_TARGET=${remap_target}
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
+    endforeach()
+
+    # The image row links each remapped object with the same root passed to the
+    # link-time rewrite too, so it pins the composition rule as well.
+    add_test(NAME krc_build_root_remap_image
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/build_root_remap_image
+                -DMODE=image
+                -DKRC_TARGET=kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
+
+    # An already-portable relative build is unchanged by the option.
+    add_test(NAME krc_build_root_remap_relative
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/build_root_remap_relative
+                -DMODE=relative
+                -DROOT=${CMAKE_SOURCE_DIR}
+                -DWORKING_DIRECTORY=${CMAKE_SOURCE_DIR}
+                -DRELATIVE_SOURCE=tests/fixtures/c/struct.c
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
+
+    # The option refuses nonsense: a root that is not absolute, and a root that
+    # does not name the input it was given.
+    add_test(NAME krc_build_root_remap_invalid_root
+        COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:krc>"
+                "-DARGS=-c;--target=kr32;--source-root=relative/dir;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c;-o;${KRC_TEST_OUTPUT_DIR}/remap_invalid.kro"
+                "-DEXPECT=must be an absolute path"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
+    add_test(NAME krc_build_root_remap_foreign_input
+        COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:krc>"
+                "-DARGS=-c;--target=kr32;--source-root=${KRC_TEST_OUTPUT_DIR};${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c;-o;${KRC_TEST_OUTPUT_DIR}/remap_foreign.kro"
+                "-DEXPECT=does not contain input"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
+
     krc_add_cli_determinism_test(krc)
 endif()
 
@@ -8963,6 +9016,11 @@ set_tests_properties(
     krc_determinism_kr16_image
     krc_determinism_kr16_object
     krc_determinism_kr16_link
+    krc_build_root_remap_kr32_object
+    krc_build_root_remap_kr216_object
+    krc_build_root_remap_kr232_object
+    krc_build_root_remap_image
+    krc_build_root_remap_relative
     PROPERTIES RUN_SERIAL TRUE)
 
 # Aggregate returns on KR16 (ADR 0048). The destination travels as a hidden stack argument

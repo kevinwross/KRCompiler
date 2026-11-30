@@ -841,7 +841,12 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
         if (tag == "S") {
             debug::KdbgSource source;
             stream >> source.id >> source.path;
-            if (!source_root.empty()) {
+            // Only an absolute path can be "under" the root, and a path that is
+            // already relative is portable as it stands. Skipping it is what lets
+            // this link-time rewrite compose with the compile-time one (ADR 0020):
+            // the compiler has already made the path relative, so this pass sees
+            // it as done and does not rewrite it against the working directory.
+            if (!source_root.empty() && std::filesystem::path(source.path).is_absolute()) {
                 const std::filesystem::path path(source.path);
                 const std::filesystem::path root(source_root);
                 std::error_code ec;

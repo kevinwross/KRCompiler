@@ -36,6 +36,19 @@ struct LineDirective {
     std::string file_name;
 };
 
+// Rewrites `path` to the portable form a debug record carries (ADR 0020): when
+// `root` is non-empty, both are absolute, and `path` is lexically under `root`,
+// the result is the `/`-separated path relative to `root`; every other path --
+// relative already, outside the root, or matched only as a string prefix rather
+// than a path component -- is returned unchanged.
+//
+// The mapping is lexical only. It never touches the filesystem, the working
+// directory, the environment or the case of a component, so two hosts that pass
+// their own roots get the same relative path for the same source, and a path
+// with no root returns exactly the input bytes.
+[[nodiscard]] std::string rewrite_recorded_path(std::string_view root,
+                                                std::string_view path);
+
 class SourceFile {
 public:
     SourceFile(std::uint32_t id, std::string name, std::string text);
@@ -78,6 +91,15 @@ public:
     [[nodiscard]] std::string_view file_name(std::uint32_t file_id) const;
     [[nodiscard]] std::string_view file_name(SourceLocation location) const;
 
+    // The root rewritten out of recorded debug paths (ADR 0020). Empty leaves
+    // `recorded_file_name` equal to `file_name`. Set it before the first buffer
+    // is added; the compiler sets it from `Options::source_root`.
+    void set_recorded_source_root(std::string root);
+    // The path a debug record carries for `location`: `file_name(location)`
+    // mapped through `rewrite_recorded_path` with the recorded root. Diagnostics
+    // and `__FILE__` keep the physical path, which is what the user typed.
+    [[nodiscard]] std::string recorded_file_name(SourceLocation location) const;
+
     void add_line_directive(std::uint32_t file_id, std::uint32_t offset,
                             std::uint32_t next_physical_line, std::uint32_t virtual_line,
                             std::string file_name = {});
@@ -94,6 +116,7 @@ public:
 private:
     std::vector<SourceFile> files_;
     std::vector<std::uint32_t> include_stack_;
+    std::string recorded_source_root_;
 };
 
 }  // namespace krc::frontend
