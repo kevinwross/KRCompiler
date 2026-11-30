@@ -339,3 +339,13 @@ All four entries were taken from `../kr232/scripts/check-arm64.ps1` runs by the 
 - Test: linux-clang-debug — compiler 1138/1138 (one fewer than Windows: the conditional KR216 executed row is not registered without an emulator); kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
 - Unit: `krc_tests` 6044 assertions, 0 failed
 - Next: nothing pending
+
+## 2026-11-30T08:30:00-08:00 — master @ 8f24ad9
+
+- Host: BitWhiz (Raspberry Pi 5, Debian 13 trixie, aarch64)
+- Range: after the KR232 virtual-delete, lambda-pointer and dead-store fixes, with krdbg fixture regeneration (krdbg d410f41)
+- Docs-only: no
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1148/1148 (one fewer than Windows: the conditional KR216 executed row is not registered without an emulator); kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 6060 assertions, 0 failed
+- Next: nothing pending

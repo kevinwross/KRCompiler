@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T07:35:00-08:00 — KR232 virtual-delete, lambda-pointer and dead-store fixes gate (Windows + Linux), family gate and ARM64
+Revision: 8f24ad9 (the gated compiler tree; this record commit follows it), with krdbg d410f41 for the regenerated fixtures and golden
+
+windows-msvc-debug    PASS 1149/1149
+windows-msvc-release  PASS 1149/1149
+linux-gcc-debug       PASS 839/839
+linux-gcc-release     PASS krc_tests 433/433  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 839/839
+linux-sanitize        PASS 839/839
+family gate           PASS 20/20  (krcompiler debug+release 1149, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1148/1148 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,060 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift after the fixture regeneration)
+not verified: headers under an absolute root no map covers; function-pointer noexcept targets remain documented as not enforced; clean-snapshot executed rows
+
+This gate covers priorities 18 and 19 and the two broader defects they exposed: inherited destructor cloning produced a duplicate Derived_dtor (and duplicate .cpp_except descriptors) so KR232 virtual delete ran the empty clone; Kr232Backend::materialize did not handle Function values, so a lambda function pointer was zero; and KR232 eliminate_dead_frame_stores built its CFG without branch targets, miscompiling ternaries at -O1. The first BitWhiz run failed correctly on the krdbg fixture drift because those code-generation changes move the committed fixture bytes; they were regenerated, the Linux variables golden re-recorded, and both the Windows/ Linux two-adapter suites and BitWhiz then passed.
+
+
 2026-11-30T06:30:00-08:00 — determinism, dump-name and inliner-reference gate (Windows + Linux), family gate and ARM64
 Revision: 5410732 (the gated tree; this record commit follows it)
 
