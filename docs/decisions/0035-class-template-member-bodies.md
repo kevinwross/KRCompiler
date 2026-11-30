@@ -69,6 +69,19 @@ template still frees without destroying (a probe that copies the member into a
 local first destroys correctly). The object destructor itself is right; the
 remaining gap is in how the delete operand's type is read for a member access.
 
+A second re-derivation had the same cause and is fixed the same way for **type
+names in expression positions**. `new (storage) T`, `new T`, a named cast to `T`
+and `sizeof(T)` inside an instance body are analysed with the binding active, but
+IR generation re-analysed the node after the bindings were gone and got the
+pattern's `int` stub. `vector<T>::push_back`'s `new (data_ + size_) T` therefore
+became a pointer bitcast with no constructor call: the storage held whatever the
+previous bytes were, and `cpp_vector_objects`' `live` counter reached the right
+number only while a by-value parameter also skipped its destructor. Sema now
+records the type every type-name node resolved to (`type_name_types_`) and
+`analyze_type_name` returns the recorded answer, so `T` lowers as the instance's
+argument. `new (storage) T` calls `Item_ctor_0_value`, and
+`../kr216/src216/cpp_vector_objects.cpp` returns 42 at every optimisation level.
+
 ## Consequences
 
 - An owning class template stops leaking: `std::unique_ptr` becomes correct, and

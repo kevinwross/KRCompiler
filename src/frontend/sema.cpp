@@ -3459,6 +3459,16 @@ void Sema::analyze_static_assert(const AstNode& assertion) {
 }
 
 TypePtr Sema::analyze_type_name(const AstNode& type_name) {
+    const auto cached = type_name_types_.find(&type_name);
+    if (cached != type_name_types_.end()) {
+        return cached->second;
+    }
+    auto type = analyze_type_name_uncached(type_name);
+    type_name_types_.emplace(&type_name, type);
+    return type;
+}
+
+TypePtr Sema::analyze_type_name_uncached(const AstNode& type_name) {
     if (type_name.text == "decltype") {
         if (!type_name.children.empty() && type_name.children.front()) {
             const auto* operand = type_name.children.front().get();
@@ -3504,6 +3514,13 @@ TypePtr Sema::analyze_type_name(const AstNode& type_name) {
     }
     if (type_name.children.empty()) {
         if (!type_name.text.empty()) {
+            // A bare template parameter names its instantiation's binding while
+            // an instance body is analysed; `type_named` would answer with the
+            // pattern's stub instead (ADR 0035's subject, for type names).
+            if (const auto binding = template_bindings_.find(type_name.text);
+                binding != template_bindings_.end()) {
+                return binding->second;
+            }
             if (auto type = type_named(type_name.text)) {
                 return type;
             }

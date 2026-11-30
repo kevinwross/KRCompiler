@@ -234,7 +234,13 @@ private:
 
     TypePtr analyze_expression(const AstNode& expression);
     TypePtr analyze_initializer(const AstNode& initializer, TypePtr target);
+    // The type a type-name node resolved to while its template bindings were
+    // active. A class-template instance's body is analysed then, and IR
+    // generation re-analyses the node later to lower a cast, `new`, `sizeof` or
+    // `typeid`; re-deriving it would resolve a parameter to the pattern's stub
+    // exactly as `declarator_types_` exists to prevent for declarations.
     [[nodiscard]] TypePtr analyze_type_name(const AstNode& type_name);
+    [[nodiscard]] TypePtr analyze_type_name_uncached(const AstNode& type_name);
 
     [[nodiscard]] bool evaluate_constant(const AstNode& expression, long long& value);
     [[nodiscard]] bool evaluate_constexpr_body(const AstNode& statement, long long& value);
@@ -244,6 +250,11 @@ private:
     bool auto_return_active_ = false;
     TypePtr auto_return_type_;
     std::unordered_map<const AstNode*, TypePtr> expression_types_;
+    // The type a type-name node resolved to while its bindings were active.
+    // Recorded for the same reason as `declarator_types_`: a class-template
+    // instance's body is analysed with its `T` bound, and IR generation runs
+    // later with the bindings gone.
+    std::unordered_map<const AstNode*, TypePtr> type_name_types_;
     // The type a declaration resolved to while its bindings were active. A
     // class-template instance's body is analysed then, so re-deriving the type
     // later would resolve a parameter to the pattern's stub (ADR 0035).
