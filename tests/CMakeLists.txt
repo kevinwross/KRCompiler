@@ -9706,6 +9706,50 @@ if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
     set_tests_properties(krc_run_kr16_make_tuple PROPERTIES
         DEPENDS krc_link_kr16_make_tuple)
 endif()
+# <vector>: element insertion and removal. `insert` shifts the elements at and
+# after the position by assignment and grows with reserve; `erase` shifts the
+# survivors down and destroys each removed element exactly once. The fixture
+# counts a record element's constructions, assignments and destructors, so a
+# raw field copy or a missing destructor fails it, and it checks both a middle
+# insert and the reallocation of a full vector.
+add_test(NAME krc_link_vector_insert_erase
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_insert_erase.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_insert_erase_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    add_test(NAME krc_run_vector_insert_erase
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/vector_insert_erase_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_vector_insert_erase PROPERTIES
+        DEPENDS krc_link_vector_insert_erase)
+endif()
+
+# The same fixture on KR232: libc_full supplies malloc/free, and the link is
+# larger than a 16-bit branch reaches, so every unit is built with --far-calls.
+if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    add_test(NAME krc_run_vector_insert_erase_kr232
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_insert_erase.cpp
+                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_insert_erase_kr232
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
 # The target macro names the target being compiled for. It was once recorded here as
 # missing because a probe used the uppercase spelling; the descriptor defines "__kr32__"
 # and "__kr16__". This fixture fails to compile if neither is defined, so a descriptor

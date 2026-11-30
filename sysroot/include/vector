@@ -6,6 +6,15 @@
 // what the compiler can lower today; a type therefore needs a default
 // constructor and copy assignment. Storage comes from malloc; capacity growth
 // moves the live elements into a fresh block and destroys the old ones.
+//
+// The element type must be default-constructible and copy-assignable. The
+// allocator is always malloc, `iterator`/`const_iterator` typedefs are absent
+// (the front end does not resolve a class-template typedef as a member's return
+// type), and `at`, `resize`, `emplace_back`, and the fill and range forms of
+// `insert` are not provided. A member function is selected by name and
+// constness only, so two members of one name that differ in argument count
+// cannot be declared; `erase` therefore carries its range form as a defaulted
+// second parameter, whose call syntax is the standard one.
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -131,6 +140,56 @@ public:
             --size_;
             destroy(data_ + size_);
         }
+    }
+
+    // Insert one element before `position`, shifting the elements at and after
+    // it one place right and growing the storage with `reserve` when full.
+    // Returns the inserted element's position. The parameter is a by-value
+    // copy, so passing an element of this vector is safe: the copy exists
+    // before the shift or the reallocation can move anything.
+    T* insert(T* position, T value) {
+        const size_t index = static_cast<size_t>(position - data_);
+        if (size_ == capacity_) {
+            reserve(size_ + 1);
+        }
+        new (data_ + size_) T;
+        size_t move = size_;
+        while (move > index) {
+            data_[move] = data_[move - 1];
+            --move;
+        }
+        data_[index] = value;
+        ++size_;
+        return data_ + index;
+    }
+
+    // Remove the element at `position`, or every element in `[position, last)`
+    // when `last` is given, shifting the surviving elements left over the hole
+    // and destroying each removed element exactly once. Returns the position of
+    // the element that followed the erased ones, which is `end()` once the last
+    // element is removed. An empty range is a no-op. The range form is a
+    // defaulted parameter rather than an overload for the reason the file
+    // comment gives; `last` is never a valid iterator when omitted.
+    T* erase(T* position, T* last = 0) {
+        if (size_ == 0) {
+            return data_;
+        }
+        const size_t index = static_cast<size_t>(position - data_);
+        const size_t stop =
+            last == 0 ? index + 1 : static_cast<size_t>(last - data_);
+        const size_t count = stop - index;
+        size_t move = index;
+        while (move + count < size_) {
+            data_[move] = data_[move + count];
+            ++move;
+        }
+        size_t dropped = 0;
+        while (dropped < count) {
+            --size_;
+            destroy(data_ + size_);
+            ++dropped;
+        }
+        return data_ + index;
     }
 
 private:

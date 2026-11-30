@@ -1,8 +1,10 @@
 #include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "asm/kr32_assembler.h"
 #include "backend/kr16_backend.h"
@@ -25,6 +27,10 @@ using krc::frontend::Preprocessor;
 using krc::frontend::Sema;
 using krc::frontend::SourceManager;
 
+#ifndef KRC_SOURCE_DIR
+#define KRC_SOURCE_DIR "."
+#endif
+
 namespace {
 
 struct Generated {
@@ -35,13 +41,16 @@ struct Generated {
 
 // The language comes from the declaration site rather than a bool at each call,
 // because the front end selects it from the input extension: `generate` is the C
-// path, `generate_cxx` the C++ one.
-Generated generate_for(std::string source, krc::target::TargetId target, bool cxx) {
+// path, `generate_cxx` the C++ one. `options` lets a case add include roots, so
+// the shipped headers can be compiled by the unit suite rather than only
+// through the CLI.
+Generated generate_for(std::string source, krc::target::TargetId target, bool cxx,
+                       Preprocessor::Options options = {}) {
     SourceManager sources;
     DiagnosticEngine diagnostics(sources);
     const auto file = sources.add_buffer(cxx ? "test.cpp" : "test.c", std::move(source));
     const auto& profile = krc::target::get_target(target);
-    Preprocessor preprocessor(sources, diagnostics, profile);
+    Preprocessor preprocessor(sources, diagnostics, profile, std::move(options));
     auto tokens = preprocessor.preprocess(file);
     Parser parser(std::move(tokens), diagnostics, sources, cxx);
     auto ast = parser.parse_translation_unit();
@@ -75,6 +84,19 @@ Generated generate(std::string source) {
 
 Generated generate_cxx(std::string source) {
     return generate_in(std::move(source), true);
+}
+
+// A C++ source that includes a shipped header. The include roots are the ones
+// the CLI's `--sysroot` builds: the common headers, then the target's own bits.
+// The source tree's sysroot is the checked-in copy, so a header that stops
+// parsing fails here as well as through the CLI.
+Generated generate_cxx_with_sysroot(std::string source, krc::target::TargetId target) {
+    Preprocessor::Options options;
+    const std::filesystem::path root = std::filesystem::path(KRC_SOURCE_DIR) / "sysroot";
+    options.include_paths.emplace_back(root / "include");
+    options.include_paths.emplace_back(
+        root / std::string(krc::target::to_string(target)) / "include");
+    return generate_for(std::move(source), target, true, std::move(options));
 }
 
 Generated generate_kr216(std::string source) {
@@ -408,6 +430,78 @@ int total(void) {
     // temporary was materialised this reported "expression is not an lvalue" and
     // left the module failing the verifier.
     CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("The shipped <vector> header lowers element insert and erase") {
+    // This is a unit-level check of the header itself: the source includes the
+    // real `<vector>` from the sysroot and the case asserts on the IR every
+    // member body lowers to, without a VM or a linker. Both targets the header
+    // ships for are compiled.
+    for (const auto target : {krc::target::TargetId::Kr32, krc::target::TargetId::Kr232}) {
+        const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <vector>
+
+struct Item {
+    int value;
+    Item() : value(0) {}
+    Item(const Item& other) : value(other.value) {}
+    Item& operator=(const Item& other) { value = other.value; return *this; }
+    ~Item() {}
+};
+
+int use(void) {
+    std::vector<Item> items;
+    items.push_back(Item());
+    items.insert(items.begin(), Item());
+    items.erase(items.begin());
+    items.erase(items.begin(), items.end());
+    return items.empty() ? 0 : 1;
+}
+)SRC",
+                                                     target);
+        CHECK_FALSE(generated.had_errors);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto calls_in = [&](std::string_view function_name,
+                                  std::string_view callee) {
+            std::size_t count = 0;
+            for (const auto& function : generated.module->functions()) {
+                if (!function || function->name != function_name) {
+                    continue;
+                }
+                for (const auto& block : function->blocks) {
+                    if (!block) {
+                        continue;
+                    }
+                    for (const auto& instruction : block->instructions) {
+                        if (!instruction ||
+                            (instruction->opcode != krc::ir::Opcode::Call &&
+                             instruction->opcode != krc::ir::Opcode::Invoke) ||
+                            instruction->operands.empty() ||
+                            !instruction->operands.front()) {
+                            continue;
+                        }
+                        const auto* target_function =
+                            dynamic_cast<const krc::ir::Function*>(
+                                instruction->operands.front());
+                        if (target_function && target_function->name == callee) {
+                            ++count;
+                        }
+                    }
+                }
+            }
+            return count;
+        };
+        // Insert constructs the new slot and shifts the elements after it with
+        // the element's own assignment operator, not a raw field copy.
+        CHECK(calls_in("vector__Item_insert", "Item_ctor_0_value") == 1);
+        CHECK(calls_in("vector__Item_insert", "Item_op_eq_lvalue") >= 2);
+        // Erase shifts the survivors with the assignment operator and destroys
+        // each removed element through the vector's helper.
+        CHECK(calls_in("vector__Item_erase", "Item_op_eq_lvalue") == 1);
+        CHECK(calls_in("vector__Item_erase", "vector__Item_destroy") == 1);
+    }
 }
 
 TEST_CASE("-O1 removes a branch to the label that follows it") {
