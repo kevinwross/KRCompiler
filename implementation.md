@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T03:15:00-08:00 — size-oriented -Os gate (Windows + Linux), family gate and ARM64
+Revision: 5c8746f (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1107/1107
+windows-msvc-release  PASS 1107/1107
+linux-gcc-debug       PASS 813/813
+linux-gcc-release     PASS krc_tests 414/414  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 813/813
+linux-sanitize        PASS 813/813
+family gate           PASS 20/20  (krcompiler debug+release 1107, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1106/1106 — the conditional KR216 executed row is not registered without an emulator; krc_tests 5,969 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: KR216/KR232 size inlining policy (deliberately the -O2 policy pending a frame-size-aware budget); full build-tree cross-host identity (priority 13); clean-snapshot executed rows
+
+This gate covers ADR 0069/D-057: -Os is a real size tier on KR32 and KR16 (size inlining plus producer-move coalescing and store/load forwarding), measured smaller on the corpus and runtimes with no file larger in a 2,147-file sweep, while -O2 stays byte-identical and -O1/-O0 unchanged. The same investigation found a pre-existing repeat-compile nondeterminism (`-O1 balanced-tree.cpp`, `-O0 virtual.cpp`) and two other pre-existing defects, now appended to the goal as priorities 15–17.
+
+
 2026-11-30T01:40:00-08:00 — compile-time build-root remap gate (Windows + Linux), family gate and ARM64
 Revision: d3c8656 (the gated tree; this record commit follows it)
 
