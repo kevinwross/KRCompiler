@@ -29,6 +29,17 @@ public:
     [[nodiscard]] const std::string& debug_info() const { return debug_info_; }
     [[nodiscard]] std::uint32_t frame_bytes(const ir::Function& function) const;
 
+    // Upper bound on the frame bytes cloning `instruction` into another function
+    // reserves: one two-byte slot for a scalar, the whole rounded size for a wide
+    // value or an alloca, plus a slot of alignment slack. The size-inline budget
+    // uses it to decide whether a body's frame growth can widen a caller access.
+    [[nodiscard]] std::uint32_t inline_slot_bytes(
+        const ir::Instruction& instruction) const;
+
+    // The largest frame offset an `[SP+k]` access can name directly. A caller
+    // whose frame stays at or below it cannot widen an access.
+    static constexpr std::uint32_t kDirectFrameLimit = 127;
+
 private:
     struct FrameLayout {
         std::unordered_map<const ir::Value*, std::uint32_t> slots;

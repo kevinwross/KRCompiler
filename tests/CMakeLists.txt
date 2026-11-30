@@ -8232,10 +8232,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
             DEPENDS krc_kr16_os_size_image)
     endif()
 
-    # The size policy is off on KR216 and KR232: IR inlining there can widen an
-    # address encoding as the caller's frame grows, which a fixture sweep measured
-    # as growth on two files per target. These rows pin the resulting contract —
-    # `-Os` text is not larger than `-O2`'s, which here means identical.
+    # The size policy is frame-aware on the two targets whose frame addressing
+    # widens past a direct displacement. Its budget refuses a body whose growth
+    # could push a caller access into a scratch-register address sequence, so a
+    # single-call-site body `-O2` refuses (it is past the speed cap) is inlined
+    # only when every caller's frame stays direct. These rows pin both halves:
+    # `aggregate_arguments.cpp` is the file that grew before the frame model
+    # existed, so it must now be equal, and `os_size_frame.c` carries a
+    # multi-site leaf in a small-frame caller, so it must be smaller.
     foreach(os_size_target IN ITEMS kr216 kr232)
         add_test(NAME krc_os_size_${os_size_target}
             COMMAND ${CMAKE_COMMAND}
@@ -8246,6 +8250,17 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_target}
                     -DLEVEL_BASELINE=-O2
                     -DLEVEL_CANDIDATE=-Os
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+        add_test(NAME krc_os_size_${os_size_target}_frames
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size_frame.c
+                    -DKRC_TARGET=${os_size_target}
+                    -DEMIT_OBJECT=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_target}_frames
+                    -DLEVEL_BASELINE=-O2
+                    -DLEVEL_CANDIDATE=-Os
+                    -DEXPECT_SMALLER=ON
                     -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
     endforeach()
 

@@ -1415,12 +1415,14 @@ std::optional<std::string> Kr16Backend::emit(std::string& error) const {
     }
     // `-O1` runs the text pass; `-O0` returns the emitter's text untouched, which
     // is what keeps the default level byte-identical to a build without the flag.
-    // `-Os` adds the size-only store/load forwarding: a prologue or result store
+    // `-Os` also runs the store/load forwarding: a prologue or result store
     // followed immediately by the reload of its own value is a word the 64 KiB
-    // target does not need.
+    // target does not need. `-O2` keeps its historical text because enabling the
+    // removal there made `-Os` four bytes larger than `-O2` on
+    // `copy_constructor_only.cpp` (see `runs_kr16_store_load_forwarding`).
     if (optimizes(level_)) {
         auto text = remove_redundant_jumps(out);
-        if (favors_size(level_)) {
+        if (runs_kr16_store_load_forwarding(level_)) {
             text = forward_kr16_store_loads(text);
         }
         return text;

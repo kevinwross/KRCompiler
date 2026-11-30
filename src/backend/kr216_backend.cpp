@@ -501,6 +501,24 @@ std::uint32_t Kr216Backend::frame_bytes(const ir::Function& function) const {
     return layout_function(function, error).frame_size;
 }
 
+std::uint32_t Kr216Backend::inline_slot_bytes(
+    const ir::Instruction& instruction) const {
+    // A cloned value takes one two-byte slot of the caller's frame. A wider value
+    // or an alloca takes its rounded size, and at most one slot of alignment slack
+    // separates it from the next one; both are charged so the estimate stays an
+    // upper bound on what the layout can add.
+    std::uint32_t size = 0;
+    if (instruction.opcode == ir::Opcode::Alloca) {
+        size = type_size(instruction.allocated_type);
+    } else if (instruction.type && !ir::is_void(instruction.type)) {
+        size = type_size(instruction.type);
+    }
+    if (size <= kSlotSize) {
+        return kSlotSize;
+    }
+    return round_up(size, kSlotSize) + kSlotSize;
+}
+
 void Kr216Backend::add_debug_type(ir::TypePtr type) const {
     if (!type || ir::is_void(type)) return;
     const auto name = debug_type_name(type);

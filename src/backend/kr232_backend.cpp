@@ -385,6 +385,25 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     return 4u + 4u * next_slot;
 }
 
+std::uint32_t Kr232Backend::inline_slot_bytes(
+    const ir::Instruction& instruction) const {
+    // A cloned ordinary value takes one four-byte slot of the caller's frame. An
+    // eight-byte value takes two slots aligned to an even slot, so a slot of slack
+    // is charged on top; an alloca takes its rounded size. The total is an upper
+    // bound on the frame the layout can add.
+    std::uint32_t size = 0;
+    if (instruction.opcode == ir::Opcode::Alloca) {
+        size = type_bytes(instruction.allocated_type);
+    } else if (instruction.type &&
+               instruction.type->kind != ir::TypeKind::Void) {
+        size = type_bytes(instruction.type);
+    }
+    if (size <= 4u) {
+        return 4u;
+    }
+    return align_frame(size) + 4u;
+}
+
 namespace {
 
 // A floating-point constant's label is its IEEE-754 bit pattern in hex. It used to

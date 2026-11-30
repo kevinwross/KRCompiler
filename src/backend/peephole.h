@@ -29,10 +29,22 @@ enum class OptimizationLevel {
     return level == OptimizationLevel::O2 || level == OptimizationLevel::Os;
 }
 
-// Whether a level runs the size-only text passes after the shared pipeline.
-// `-Os` adds byte-removing rewrites that `-O2` does not run yet; the plan's
-// contract keeps `-O2`'s emitted text unchanged until they are measured there.
-[[nodiscard]] constexpr bool favors_size(OptimizationLevel level) {
+// Whether a level runs the size-oriented text passes after the shared pipeline.
+// `-O1` keeps its historical text; `-O2` and `-Os` both run the producer-move
+// removal once measurement showed it only removes bytes at both levels and the
+// suite runs the same behaviour.
+[[nodiscard]] constexpr bool runs_size_peepholes(OptimizationLevel level) {
+    return level == OptimizationLevel::O2 || level == OptimizationLevel::Os;
+}
+
+// Whether a level runs the KR16 store/load forwarding. `-Os` only: enabling it at
+// `-O2` was measured and rejected. The removal takes 114 bytes out of
+// `copy_constructor_only.cpp`'s `-O2` text and fewer out of the `-Os` form, where
+// the size policy has inlined the helper, so `-Os` ended four bytes larger than
+// `-O2` on that file and the tier's no-growth contract would have failed. `-O2`
+// therefore keeps its historical text.
+[[nodiscard]] constexpr bool runs_kr16_store_load_forwarding(
+    OptimizationLevel level) {
     return level == OptimizationLevel::Os;
 }
 
@@ -65,18 +77,18 @@ enum class OptimizationLevel {
 
 [[nodiscard]] std::string coalesce_store_addresses(std::string_view assembly);
 
-// `-Os` only: rewrites `ALU Rscratch,...; MOV Rarg,Rscratch` into the ALU writing
-// Rarg directly and drops the move, when Rarg's earlier value is neither read nor
-// written between the two and Rscratch is dead after the move. The emitter
-// computes a value in a scratch register (R12-R15) and copies it to an argument
-// or return register (R0-R3) once per computed value; the copy is a word that the
-// size tier does not need. Data flow comes from the shared text CFG, so a scratch
-// that is live out of the block is not touched.
+// Runs at `-O2` and `-Os`: rewrites `ALU Rscratch,...; MOV Rarg,Rscratch` into
+// the ALU writing Rarg directly and drops the move, when Rarg's earlier value is
+// neither read nor written between the two and Rscratch is dead after the move.
+// The emitter computes a value in a scratch register (R12-R15) and copies it to
+// an argument or return register (R0-R3) once per computed value; the copy is a
+// word the optimiser does not need. Data flow comes from the shared text CFG, so
+// a scratch that is live out of the block is not touched.
 [[nodiscard]] std::string coalesce_producer_moves(std::string_view assembly);
 
-// `-Os` only: removes a KR16 `LD Rd,[SP+k]` (or `LDB`) that reads back the value
-// `ST [SP+k],Rd` (or `STB`) just wrote, when only `.Ldbg` line labels or the
-// IR-entry `.entry` label sit between them. No other instruction, label or
+// Runs at `-Os`: removes a KR16 `LD Rd,[SP+k]` (or `LDB`) that reads back the
+// value `ST [SP+k],Rd` (or `STB`) just wrote, when only `.Ldbg` line labels or
+// the IR-entry `.entry` label sit between them. No other instruction, label or
 // branch may intervene, so the load cannot be reached except by the store. A
 // different destination register is left alone: replacing the load with a `MOV`
 // would cost the same two bytes.

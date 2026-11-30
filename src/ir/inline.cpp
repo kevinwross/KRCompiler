@@ -270,15 +270,17 @@ bool inline_at(Module& module, BasicBlock& block, std::size_t index,
 // The size policy's no-growth budget, in machine instructions rather than bytes
 // because the IR does not know the target's encoding.
 //
-// Removing the callee removes its prologue and epilogue: at least six
-// instructions on every backend here (frame push, frame setup, frame teardown,
-// frame pop, return, and one stack adjustment; the argument-home stores and any
-// save/restore pairs only add to the saving). Each removed call site also
-// removes its CALL instruction — one instruction, one word. Against that, a body
-// cloned into a caller that already had the callee's call inlined once adds one
-// more copy per extra call site, so the budget is
+// Removing the callee removes its prologue and epilogue. KR32 and KR16 emit six
+// instructions for it (frame push, frame setup, stack teardown, frame pop, return
+// and its stack adjustment; the argument-home stores and any save/restore pairs
+// only add to the saving), so the default floor is six. KR216 and KR232 fold the
+// frame into ENTER and LEAVE, three instructions including the return, and the
+// frame model supplies that smaller floor. Each removed call site also removes
+// its CALL instruction — one instruction, one word. Against that, a body cloned
+// into a caller that already had the callee's call inlined once adds one more
+// copy per extra call site, so the budget is
 //
-//     (sites - 1) * body_instructions <= sites + 6
+//     (sites - 1) * body_instructions <= sites + frame_floor
 //
 // with `body_instructions` charged the largest machine expansion the backends
 // produce for each IR instruction. The bound is deliberately pessimistic: every
@@ -286,6 +288,15 @@ bool inline_at(Module& module, BasicBlock& block, std::size_t index,
 // store, which is the slot form a cloned value can land in.
 constexpr std::size_t kInlineFrameInstructions = 6;
 constexpr std::size_t kSizeInlineMaxCallSites = 8;
+// The body cap `-O2`'s policy applies; a size-policy single-call-site inline of
+// a body this small must keep the same decision so `-Os` can never exceed `-O2`.
+constexpr std::size_t kSpeedInlineMaxBody = 12;
+// The size policy's larger single-call-site body cap. Measurement over the
+// corpus, runtimes and fixture sweep (docs/optimize.md §14.2) shows raising it
+// changes no file and lowering it to `-O2`'s 12 loses bytes, so it is the
+// smallest cap that produces the measured shrink rather than a conservative
+// guess.
+constexpr std::size_t kSizeInlineMaxBody = 64;
 
 bool size_bounded_type(TypePtr type) {
     if (!type) {
@@ -394,34 +405,121 @@ std::optional<std::size_t> size_body_cost(const Function& callee) {
 }
 
 // The size policy: every call site of a callee whose copies fit the removing
-// side's budget. One call site always fits, because the body only relocates and
-// the frame and the CALL disappear.
-bool size_policy_allows(const Function& callee, std::size_t sites) {
+// side's budget. On a target whose frame access is fixed-width one call site
+// always fits, because the body only relocates and the frame and the CALL
+// disappear.
+//
+// The frame-aware half answers a different question: a body that only relocates
+// can still grow the text on a target whose frame access widens past a direct
+// displacement, because the slots it spills land in the caller's frame and can
+// push an access into a scratch-register address sequence. The budget refuses
+// such an inline unless every caller's frame stays inside the target's direct
+// range once the cloned body's slots are added. `frame_bytes` is the backend's
+// own layout, and `slot_bytes` charges each cloned value one target slot plus a
+// slot of alignment slack, so the estimate is an upper bound on the growth.
+
+// How many calls of `callee` one function contains.
+std::size_t call_sites_in(const Function& caller, const Function* callee) {
+    std::size_t count = 0;
+    for (const auto& block : caller.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (instruction && instruction->opcode == Opcode::Call &&
+                !instruction->operands.empty() &&
+                instruction->operands.front() == callee) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+// Upper bound on the frame bytes one cloned copy of `callee`'s body reserves.
+// Only an instruction whose cloning reserves a slot counts; a store does not.
+std::size_t body_slot_bytes(const Function& callee,
+                            const SizeInlineFrameModel& frame_model) {
+    std::size_t total = 0;
+    for (const auto& instruction : callee.blocks.front()->instructions) {
+        if (!instruction || is_terminator(instruction->opcode)) {
+            continue;
+        }
+        total += frame_model.slot_bytes(*instruction);
+    }
+    return total;
+}
+
+// True when cloning every call site of `callee` keeps every caller's frame
+// inside the target's direct displacement, so no access can widen.
+bool frame_growth_is_direct(const Module& module, const Function& callee,
+                            const SizeInlineFrameModel& frame_model) {
+    const auto body = body_slot_bytes(callee, frame_model);
+    for (const auto& function : module.functions()) {
+        if (!function || function->declaration || function.get() == &callee) {
+            continue;
+        }
+        const auto sites = call_sites_in(*function, &callee);
+        if (sites == 0) {
+            continue;
+        }
+        const auto frame = frame_model.frame_bytes(*function);
+        if (frame + sites * body > frame_model.direct_frame_limit) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool size_policy_allows(const Module& module, const Function& callee,
+                        std::size_t sites,
+                        const SizeInlineFrameModel& frame_model) {
     if (sites == 0 || sites > kSizeInlineMaxCallSites) {
         return false;
     }
-    // One call site cannot grow the text: the body moves rather than being
-    // duplicated, and the CALL, the frame and the descriptor disappear. No cost
-    // model is needed, so a body the budget cannot price (a 64-bit operation, a
-    // select) is still inlined here.
+    // One call site cannot grow the text on a target whose frame access is
+    // fixed-width: the body moves rather than being duplicated, and the CALL, the
+    // frame and the descriptor disappear. The body cap is larger at `-Os` only
+    // for that reason. A target with a widening frame prices the growth instead.
     if (sites == 1) {
-        return true;
+        if (!frame_model.prices_frames()) {
+            return true;
+        }
+        // A body `-O2` would also inline keeps `-O2`'s decision: refusing it
+        // could make `-Os` larger than `-O2` wherever the `-O2` inline was the
+        // smaller form, and a target whose frame widens is exactly where the two
+        // can disagree.
+        const bool speed_inlines = callee.blocks.front()->instructions.size() <=
+                                   kSpeedInlineMaxBody;
+        return speed_inlines ||
+               frame_growth_is_direct(module, callee, frame_model);
     }
     const auto body = size_body_cost(callee);
     if (!body) {
         return false;
     }
     const std::size_t added = (sites - 1) * *body;
-    const std::size_t saved = sites + kInlineFrameInstructions;
-    return added <= saved;
+    const std::size_t frame_instructions =
+        frame_model.prices_frames() ? frame_model.frame_instructions
+                                    : kInlineFrameInstructions;
+    const std::size_t saved = sites + frame_instructions;
+    if (added > saved) {
+        return false;
+    }
+    // The instruction budget above assumes the body relocates to the same
+    // encodings. Where the frame can widen that assumption is false, so the
+    // frame must be proven direct as well.
+    return !frame_model.prices_frames() ||
+           frame_growth_is_direct(module, callee, frame_model);
 }
 
 }  // namespace
 
-PassChange inline_small_functions(Module& module, InlinePolicy policy) {
+PassChange inline_small_functions(Module& module, InlinePolicy policy,
+                                  const SizeInlineFrameModel& frame_model) {
     PassChange change;
     const std::size_t max_body =
-        policy == InlinePolicy::Size ? 64 : 12;
+        policy == InlinePolicy::Size ? kSizeInlineMaxBody : kSpeedInlineMaxBody;
     // Clone names carry this serial, so they are unique within the module and
     // stable for the same input. It survives the fixed-point iterations below,
     // which is what keeps an earlier inline's names from colliding with a later
@@ -454,7 +552,8 @@ PassChange inline_small_functions(Module& module, InlinePolicy policy) {
                     continue;
                 }
                 if (reference_count(module, function.get()) != total_sites ||
-                    !size_policy_allows(*function, total_sites)) {
+                    !size_policy_allows(module, *function, total_sites,
+                                        frame_model)) {
                     continue;
                 }
             }

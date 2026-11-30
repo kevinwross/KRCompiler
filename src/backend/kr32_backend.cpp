@@ -1103,11 +1103,14 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
             }
         }
     }
-    if (favors_size(level_)) {
-        // `-Os` only: the emitter copies every computed value out of its scratch
-        // register into an argument or return register. The copy is a word per
-        // value that the size tier does not need, so it is folded into the
-        // producer's destination.
+    if (runs_size_peepholes(level_)) {
+        // `-O2` and `-Os`: the emitter copies every computed value out of its
+        // scratch register into an argument or return register. The copy is a
+        // word per value the optimiser does not need, so it is folded into the
+        // producer's destination. Measurement over the corpus and the fixture
+        // sweep shows the rewrite only removes bytes at both levels
+        // (docs/optimize.md §14.2), so `-O1`, which keeps its historical text,
+        // does not run it.
         text = coalesce_producer_moves(text);
     }
     return text;

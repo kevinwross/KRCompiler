@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -754,19 +755,51 @@ CompileResult compile(const Source& source, const Options& options) {
             // `-O2` wants the call frame gone at one site, `-Os` refuses to
             // duplicate a body that would cost more than the calls it replaces.
             //
-            // The size policy is a KR32/KR16 decision. On KR216 and KR232 a
-            // larger caller frame can widen an address's encoding, so moving a
-            // body into the caller can cost bytes even at one call site; the
-            // sweep over the fixtures finds two files each where it does
-            // (aggregate_arguments.cpp +39, longlong_arith.c +31 on KR216). Until
-            // the budget models the frame, `-Os` runs `-O2`'s policy there and
-            // therefore emits the same text.
-            const bool size_policy =
-                level == backend::OptimizationLevel::Os &&
-                (id == target::TargetId::Kr32 || id == target::TargetId::Kr16);
+            // `-Os` also prices the frame the cloned body spills into its caller.
+            // On KR216 and KR232 a larger caller frame widens a frame access from
+            // a direct displacement to a scratch-register address sequence, so a
+            // body that only relocates can still grow the text. The size policy
+            // gets the backend's own frame layout and slot sizing (see
+            // `SizeInlineFrameModel`) and refuses a body whose growth could widen
+            // an access. KR32 and KR16 keep the instruction-only budget: their
+            // frame accesses do not widen with the frame.
+            const bool size_policy = level == backend::OptimizationLevel::Os;
+            ir::SizeInlineFrameModel frame_model;
+            std::optional<backend::Kr216Backend> kr216_frame_probe;
+            std::optional<backend::Kr232Backend> kr232_frame_probe;
+            if (size_policy && id == target::TargetId::Kr216) {
+                kr216_frame_probe.emplace(*module, profile, level);
+                auto& probe = *kr216_frame_probe;
+                frame_model.slot_bytes = [&probe](const ir::Instruction& instruction) {
+                    return static_cast<std::size_t>(
+                        probe.inline_slot_bytes(instruction));
+                };
+                frame_model.frame_bytes = [&probe](const ir::Function& function) {
+                    return static_cast<std::size_t>(probe.frame_bytes(function));
+                };
+                frame_model.direct_frame_limit =
+                    backend::Kr216Backend::kDirectFrameLimit;
+                // ENTER, LEAVE and RET are the prologue/epilogue pair the inline
+                // removes; KR32 and KR16 emit six instructions for the same frame.
+                frame_model.frame_instructions = 3;
+            } else if (size_policy && id == target::TargetId::Kr232) {
+                kr232_frame_probe.emplace(*module, profile, level);
+                auto& probe = *kr232_frame_probe;
+                frame_model.slot_bytes = [&probe](const ir::Instruction& instruction) {
+                    return static_cast<std::size_t>(
+                        probe.inline_slot_bytes(instruction));
+                };
+                frame_model.frame_bytes = [&probe](const ir::Function& function) {
+                    return static_cast<std::size_t>(probe.frame_bytes(function));
+                };
+                frame_model.direct_frame_limit =
+                    backend::Kr232Backend::kDirectFrameLimit;
+                frame_model.frame_instructions = 3;
+            }
             const auto inlined = ir::inline_small_functions(
                 *module, size_policy ? ir::InlinePolicy::Size
-                                     : ir::InlinePolicy::Speed);
+                                     : ir::InlinePolicy::Speed,
+                frame_model);
             change.functions_inlined += inlined.functions_inlined;
         }
         const auto shared = ir::copy_propagation(*module);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 
 #include "ir/ir.h"
 
@@ -37,6 +38,44 @@ struct PassChange {
 // takes the count modulo the word size instead.
 [[nodiscard]] PassChange constant_folding(Module& module);
 
+// The machine facts the size inliner needs to price the frame a cloned body
+// reserves in its caller. A target whose frame access uses a direct displacement
+// (KR216, KR232) reaches a slot through one instruction only while the slot's
+// offset fits that displacement; adding a cloned body's slots can push an access
+// past it and pay a scratch-register address sequence. A target whose frame
+// addressing does not widen (KR32, KR16) leaves the model empty, and the budget
+// stays the instruction-only one described above.
+//
+// The IR does not know a target's frame layout, so the backend fills this in:
+// `slot_bytes` reports an upper bound on the frame bytes a value-producing
+// instruction reserves when it is cloned into a caller, and `frame_bytes`
+// reports the frame the backend will allocate for a function as it stands. The
+// two together let the inliner refuse every inline that could widen an encoding.
+struct SizeInlineFrameModel {
+    // Upper bound on the frame bytes one cloned value reserves, including the
+    // target's slot granularity and any alignment padding. Empty disables frame
+    // pricing.
+    std::function<std::size_t(const Instruction&)> slot_bytes;
+
+    // The largest frame offset the target's direct access encoding can name,
+    // inclusive. A caller whose frame stays at or below it after the inline
+    // cannot have an access widened by the body the inline adds.
+    std::size_t direct_frame_limit = 0;
+
+    // The frame size the target's backend allocates for `function`, in bytes.
+    std::function<std::size_t(const Function&)> frame_bytes;
+
+    // Lower bound on the prologue/epilogue instructions the inline removes. The
+    // instruction budget counts them as the frame saving. KR32 and KR16 emit six
+    // (frame push, frame setup and their teardown, plus return and its stack
+    // adjustment); KR216 and KR232 fold the frame into ENTER/LEAVE and emit three.
+    std::size_t frame_instructions = 6;
+
+    [[nodiscard]] bool prices_frames() const {
+        return direct_frame_limit != 0 && slot_bytes && frame_bytes;
+    }
+};
+
 // How `inline_small_functions` decides that inlining is worth doing. The two
 // levels have contradictory goals, so they use different budgets rather than one
 // knob: `-O2` optimises for the call site it removes, `-Os` for the bytes it
@@ -54,6 +93,14 @@ enum class InlinePolicy {
     // the backends produce for it. A body that does not fit is not inlined. The
     // size policy also accepts a larger single-call-site body (64 IR instructions
     // instead of 12), because that inline cannot grow the text.
+    //
+    // When a `SizeInlineFrameModel` is supplied the budget also prices the frame
+    // the cloned body reserves in each caller. A target whose frame addressing
+    // widens past a direct displacement will not inline a body that could push a
+    // caller access past it: the inline is refused unless every caller's frame
+    // stays inside the direct range. A single call site whose body `-O2` would
+    // also inline keeps that decision, because refusing it could make `-Os`
+    // larger than `-O2` where the `-O2` inline was the smaller form.
     Size,
 };
 
@@ -64,9 +111,12 @@ enum class InlinePolicy {
 //
 // `InlinePolicy::Speed` (the default) inlines only a function with one call site
 // in the module. `InlinePolicy::Size` inlines every call site of a callee that
-// fits its no-growth budget; see the enum.
-[[nodiscard]] PassChange inline_small_functions(Module& module,
-                                               InlinePolicy policy = InlinePolicy::Speed);
+// fits its no-growth budget; see the enum. `frame_model` supplies the target's
+// frame facts for the size policy's frame-aware half, and an empty model prices
+// instructions only.
+[[nodiscard]] PassChange inline_small_functions(
+    Module& module, InlinePolicy policy = InlinePolicy::Speed,
+    const SizeInlineFrameModel& frame_model = {});
 
 // E2: local common-subexpression elimination, which is copy propagation over the
 // values an expression produces. Two instructions in the **same block** that
