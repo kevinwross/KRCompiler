@@ -1309,8 +1309,9 @@ ir::TypePtr CIRGen::map_function_type(frontend::TypePtr type) {
     parameters.reserve(type->parameters.size());
     for (const auto& parameter : type->parameters) {
         const auto mapped = map_type(parameter);
-        // A memory-class aggregate parameter is a hidden pointer to a copy the
-        // caller owns; the callee copies it into its own frame slot.
+        // A memory-class aggregate parameter is a hidden pointer to the parameter
+        // object the caller builds; the callee owns that object and destroys it
+        // (ADR 0066).
         parameters.push_back(is_memory_class_argument(mapped)
                                  ? module_->types().pointer_type(mapped)
                                  : mapped);
@@ -1322,6 +1323,16 @@ ir::TypePtr CIRGen::map_function_type(frontend::TypePtr type) {
 bool CIRGen::is_memory_class_argument(ir::TypePtr type) const {
     if (!type || (type->kind != ir::TypeKind::Struct && type->kind != ir::TypeKind::Union)) {
         return false;
+    }
+    // A type that a call boundary must copy-construct or destroy is passed by
+    // invisible reference whatever its size, because a register or a value store
+    // would bypass that constructor and destructor (ADR 0066). The check precedes
+    // the target's size classification: on KR32 a four-byte record with a copy
+    // constructor is not a "trivial aggregate of 8 bytes or less" (docs/abi.md).
+    const auto record = ir_records_.find(type);
+    if (record != ir_records_.end() && record->second &&
+        record_is_nontrivial_for_calls(*record->second)) {
+        return true;
     }
     // A target without a register path for aggregates passes every one of them as
     // a hidden pointer (schema's `aggregate_rules`). Deciding this from a size
@@ -1353,6 +1364,116 @@ ir::TypePtr CIRGen::parameter_ir_type(ir::TypePtr mapped) const {
         return module_->types().pointer_type(mapped);
     }
     return mapped;
+}
+
+namespace {
+
+// A one-argument constructor of `tag` is recorded by Sema as `<tag>#1`, with
+// `:explicit` appended when the declaration is explicit. The arity is part of
+// the key, so `#10` is not a match for `#1`.
+bool is_one_argument_constructor(const frontend::RecordMethod& method,
+                                 std::string_view tag) {
+    if (!method.type || method.type->kind != frontend::TypeKind::Function ||
+        method.type->parameters.size() != 1 || !method.name.starts_with(tag)) {
+        return false;
+    }
+    const auto suffix = std::string_view(method.name).substr(tag.size());
+    return suffix == "#1" || suffix == "#1:explicit";
+}
+
+bool declares_destructor(const frontend::RecordInfo& record) {
+    return std::any_of(record.methods.begin(), record.methods.end(),
+                       [&](const frontend::RecordMethod& method) {
+                           return !method.is_deleted &&
+                                  method.name == "~" + record.tag;
+                       });
+}
+
+}  // namespace
+
+bool CIRGen::record_has_user_copy_constructor(
+    const frontend::RecordInfo& record) const {
+    for (const auto& method : record.methods) {
+        if (method.is_deleted || !is_one_argument_constructor(method, record.tag)) {
+            continue;
+        }
+        const auto& parameter = method.type->parameters.front();
+        // The copy or move constructor takes a reference to this very class. A
+        // one-argument constructor from another type is converting and does not
+        // decide the call convention.
+        if (parameter && parameter->is_reference && parameter->element &&
+            parameter->element->kind == frontend::TypeKind::Record &&
+            parameter->element->record.get() == &record) {
+            return true;
+        }
+    }
+    // `emit_copy_construct` recurses into a base and into member subobjects, so
+    // a copy constructor the record does not declare itself still makes the
+    // implicit copy non-trivial.
+    if (record.base && record.base->kind == frontend::TypeKind::Record &&
+        record.base->record &&
+        record_has_user_copy_constructor(*record.base->record)) {
+        return true;
+    }
+    for (const auto& member : record.members) {
+        frontend::TypePtr type = member.type;
+        if (type && type->kind == frontend::TypeKind::Array) {
+            type = type->element;
+        }
+        if (type && type->kind == frontend::TypeKind::Record && type->record &&
+            record_has_user_copy_constructor(*type->record)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CIRGen::record_needs_destructor(const frontend::RecordInfo& record) const {
+    // This mirrors `ensure_member_destructor`, so `true` means the callee has a
+    // destructor function to call for the parameter object: the record declares
+    // one, its base needs one, or a direct member record declares one.
+    if (declares_destructor(record)) {
+        return true;
+    }
+    if (record.base && record.base->kind == frontend::TypeKind::Record &&
+        record.base->record && record_needs_destructor(*record.base->record)) {
+        return true;
+    }
+    for (const auto& member : record.members) {
+        frontend::TypePtr type = member.type;
+        if (type && type->kind == frontend::TypeKind::Array) {
+            type = type->element;
+        }
+        if (type && type->kind == frontend::TypeKind::Record && type->record &&
+            declares_destructor(*type->record)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CIRGen::record_is_nontrivial_for_calls(
+    const frontend::RecordInfo& record) const {
+    // "Trivial for the purposes of calls" in C++ requires a trivial copy/move
+    // constructor and a trivial destructor; a record whose implicit copy
+    // recurses into a user copy constructor, or whose destructor the compiler has
+    // to run, is passed by invisible reference instead (ADR 0066).
+    return record_has_user_copy_constructor(record) ||
+           record_needs_destructor(record);
+}
+
+frontend::TypePtr CIRGen::frontend_parameter_type(ir::Function* callee,
+                                                  std::size_t index) const {
+    if (!callee) {
+        return nullptr;
+    }
+    const auto found = function_ast_types_.find(callee);
+    if (found == function_ast_types_.end() || !found->second ||
+        found->second->kind != frontend::TypeKind::Function ||
+        index >= found->second->parameters.size()) {
+        return nullptr;
+    }
+    return found->second->parameters[index];
 }
 
 ir::TypePtr CIRGen::call_signature(ir::Value* callee) const {

@@ -116,21 +116,60 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                 }
             }
         }
-        // A memory-class aggregate arrives as a pointer to the caller's copy;
-        // the callee works on its own copy, as the ABI allows it to modify it.
+        // A memory-class aggregate arrives as a pointer to the parameter object
+        // the caller built and copy-initialised (ADR 0066). The callee owns that
+        // object for its whole body and destroys it at exit, so it is used in
+        // place: another copy here would run no constructor for a second object
+        // and would split the caller's copy-construction from the destruction
+        // that must balance it.
         const bool indirect =
             parameter_type && parameter_type->kind == frontend::TypeKind::Record &&
             parameter->type && parameter->type->kind == ir::TypeKind::Pointer &&
             parameter->type->element;
         auto* storage_type = indirect ? parameter->type->element : parameter->type;
-        auto* address = builder_.create_alloca(storage_type, 0, parameter->name + ".addr");
+        ir::Value* address = nullptr;
         if (indirect) {
-            emit_copy(address, parameter.get(), storage_type);
+            address = parameter.get();
+            // The debugger reads a variable at a frame offset and cannot follow a
+            // hidden pointer, so spill the address to a compiler-private frame slot
+            // the KDBG bridge records as an indirect variable (ADR 0067). The slot
+            // is volatile so no optimisation removes a store no IR load reads: it
+            // is the debugger's home for the parameter, not a value the program
+            // uses. No copy of the record is made.
+            auto* debug_home =
+                builder_.create_alloca(parameter->type, 0, parameter->name + ".indirect");
+            debug_home->is_volatile = true;
+            builder_.create_store(parameter.get(), debug_home);
         } else {
+            address = builder_.create_alloca(storage_type, 0, parameter->name + ".addr");
             builder_.create_store(parameter.get(), address);
         }
         declare_local(parameter->name,
                       LocalBinding{address, storage_type, parameter_type});
+        // The parameter object's destructor is the callee's exit cleanup. It is
+        // destroyed after every local, in reverse parameter order, on the normal
+        // path and while unwinding (ADR 0066).
+        if (indirect && parameter_type->record) {
+            if (auto* destructor = ensure_member_destructor(parameter_type->record.get())) {
+                local_cleanups_.push_back({address, destructor, 1, nullptr});
+            }
+        }
+    }
+    parameter_cleanup_count_ = local_cleanups_.size();
+    // Parameters exist before the body, so a throw anywhere in it must run their
+    // destructors. The pad is the function's outermost cleanup chain: every body
+    // pad resumes into it, and its own destructor calls unwind out of the frame
+    // to the caller rather than into a copy of the same list.
+    if (parameter_cleanup_count_ > 0 && profile_.has_eh && exceptions_enabled_) {
+        CleanupPad pad;
+        pad.block = current_function_->add_block("parameter.cleanup.pad");
+        pad.enclosing = nullptr;
+        for (std::size_t index = parameter_cleanup_count_; index > 0; --index) {
+            pad.cleanups.push_back(local_cleanups_[index - 1]);
+        }
+        pad.covered = parameter_cleanup_count_;
+        current_landing_pad_ = pad.block;
+        cleanup_pads_.push_back(std::move(pad));
     }
     if (current_class_) {
         if (auto* self = lookup_local("this");
@@ -270,7 +309,12 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                         if (!argument_nodes[index]) {
                             continue;
                         }
-                        auto argument = emit_expression(*argument_nodes[index]);
+                        auto argument = emit_by_value_argument(
+                            *argument_nodes[index],
+                            frontend_parameter_type(constructor, index),
+                            index + 1 < constructor->type->parameters.size()
+                                ? constructor->type->parameters[index + 1]
+                                : nullptr);
                         if (!argument.value) {
                             break;
                         }
@@ -325,7 +369,12 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                     if (!argument_nodes[index]) {
                         continue;
                     }
-                    auto argument = emit_expression(*argument_nodes[index]);
+                    auto argument = emit_by_value_argument(
+                        *argument_nodes[index],
+                        frontend_parameter_type(constructor, index),
+                        index + 1 < constructor->type->parameters.size()
+                            ? constructor->type->parameters[index + 1]
+                            : nullptr);
                     if (!argument.value) {
                         break;
                     }
@@ -1112,7 +1161,18 @@ void CIRGen::emit_cleanups_for_exit(std::size_t mark) {
 
 void CIRGen::emit_return_cleanups() {
     if (catch_handlers_.empty()) {
-        emit_cleanups_for_exit(0);
+        if (parameter_cleanup_count_ == 0) {
+            emit_cleanups_for_exit(0);
+            return;
+        }
+        // Locals first, then the parameter objects as the frame is left.
+        std::vector<LocalCleanup> locals;
+        for (std::size_t index = local_cleanups_.size();
+             index > parameter_cleanup_count_; --index) {
+            locals.push_back(local_cleanups_[index - 1]);
+        }
+        emit_cleanup_sequence(locals);
+        emit_parameter_cleanups();
         return;
     }
     // Every handler the return exits ends its catch after that handler's own
@@ -1151,6 +1211,12 @@ void CIRGen::emit_return_cleanups() {
     // A handler that owns no live object closes before any destructor runs.
     close_handlers_at(local_cleanups_.size(), false);
     for (std::size_t index = local_cleanups_.size(); index > 0; --index) {
+        // The parameter objects are the outermost cleanups: destroying one is
+        // leaving the frame, so its destructor is not protected by a pad in this
+        // frame (ADR 0066).
+        if (index <= parameter_cleanup_count_) {
+            current_landing_pad_ = nullptr;
+        }
         emit_cleanup_sequence({local_cleanups_[index - 1]});
         close_handlers_at(index - 1, true);
     }
@@ -1210,8 +1276,36 @@ void CIRGen::emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups) {
     }
 }
 
+void CIRGen::emit_parameter_cleanups() {
+    if (parameter_cleanup_count_ == 0) {
+        return;
+    }
+    std::vector<LocalCleanup> cleanups;
+    for (std::size_t index = parameter_cleanup_count_; index > 0; --index) {
+        cleanups.push_back(local_cleanups_[index - 1]);
+    }
+    // The parameter objects belong to this frame but their destruction happens
+    // as the frame is left, so a destructor that throws propagates outward: a pad
+    // in this frame would destroy the same parameters again while unwinding.
+    current_landing_pad_ = nullptr;
+    emit_cleanup_sequence(cleanups);
+}
+
 void CIRGen::emit_cleanups() {
-    emit_cleanups_to(0);
+    if (parameter_cleanup_count_ == 0) {
+        emit_cleanups_to(0);
+        return;
+    }
+    // Locals above the parameters are destroyed with the pad in force, then the
+    // parameters last, as the frame is left (ADR 0066).
+    std::vector<LocalCleanup> locals;
+    for (std::size_t index = local_cleanups_.size(); index > parameter_cleanup_count_;
+         --index) {
+        locals.push_back(local_cleanups_[index - 1]);
+    }
+    emit_cleanup_sequence(locals);
+    emit_parameter_cleanups();
+    local_cleanups_.clear();
 }
 
 void CIRGen::emit_compound(const frontend::AstNode& compound) {
@@ -1725,8 +1819,15 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                             if (!argument_nodes[argument_index]) {
                                 continue;
                             }
-                            auto argument = emit_expression(
-                                *argument_nodes[argument_index]);
+                            auto argument = emit_by_value_argument(
+                                *argument_nodes[argument_index],
+                                frontend_parameter_type(constructor,
+                                                        argument_index),
+                                argument_index + 1 <
+                                        constructor->type->parameters.size()
+                                    ? constructor
+                                          ->type->parameters[argument_index + 1]
+                                    : nullptr);
                             if (!argument.value) {
                                 continue;
                             }
@@ -2239,13 +2340,9 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 if (!argument_nodes[argument_index]) {
                     continue;
                 }
-                auto argument = emit_expression(*argument_nodes[argument_index]);
-                if (!argument.value) {
-                    break;
-                }
                 const auto parameter_index = argument_index + 1;
+                bool reference_parameter = false;
                 if (parameter_index < constructor->type->parameters.size()) {
-                    bool reference_parameter = false;
                     const auto ast_type = function_ast_types_.find(constructor);
                     if (ast_type != function_ast_types_.end() && ast_type->second &&
                         argument_index < ast_type->second->parameters.size() &&
@@ -2253,6 +2350,21 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         ast_type->second->parameters[argument_index]->is_reference) {
                         reference_parameter = true;
                     }
+                }
+                auto argument = reference_parameter
+                                    ? emit_expression(*argument_nodes[argument_index])
+                                    : emit_by_value_argument(
+                                          *argument_nodes[argument_index],
+                                          frontend_parameter_type(constructor,
+                                                                  argument_index),
+                                          parameter_index <
+                                                  constructor->type->parameters.size()
+                                              ? constructor->type->parameters[parameter_index]
+                                              : nullptr);
+                if (!argument.value) {
+                    break;
+                }
+                if (parameter_index < constructor->type->parameters.size()) {
                     if (reference_parameter) {
                         const frontend::AstNode* source = argument_nodes[argument_index].get();
                         if (source && source->kind == frontend::AstKind::CastExpression &&
@@ -2995,27 +3107,6 @@ void CIRGen::emit_branch(ir::BasicBlock* target) {
     if (builder_.insert_block() && !builder_.insert_block()->terminated()) {
         builder_.create_br(target);
     }
-}
-
-void CIRGen::copy_record_fields(ir::Value* source, ir::Value* target,
-                                ir::TypePtr type) {
-    if (type && type->kind == ir::TypeKind::Struct) {
-        auto* zero = module_->constant_int(int_type(), 0);
-        for (std::size_t field = 0; field < type->fields.size(); ++field) {
-            auto* index =
-                module_->constant_int(int_type(), static_cast<std::int64_t>(field));
-            auto* from = builder_.create_gep(type, source, {zero, index}, false,
-                                             "deref.copy.source");
-            from->type = module_->types().pointer_type(type->fields[field]);
-            auto* to = builder_.create_gep(type, target, {zero, index}, false,
-                                           "deref.copy.destination");
-            to->type = module_->types().pointer_type(type->fields[field]);
-            copy_record_fields(from, to, type->fields[field]);
-        }
-        return;
-    }
-    auto* loaded = builder_.create_load(type, source, false, 0, "deref.copy.value");
-    builder_.create_store(loaded, target);
 }
 
 void CIRGen::emit_conditional_branch(ir::Value* condition, ir::BasicBlock* then_block,

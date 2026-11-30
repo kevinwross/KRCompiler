@@ -96,6 +96,39 @@ static int nested(int code) {
     return 0;
 }
 
+// A by-value record parameter is the callee's object (ADR 0066): a throw from the
+// body destroys it while unwinding, exactly once, before the handler runs, and
+// the caller's source object is untouched. The nested member's copy constructor
+// also pins that the parameter object is copy-constructed once at the call.
+static int parameter_copies = 0;
+static int parameter_dtors = 0;
+
+struct ParameterPart {
+    int value;
+    ParameterPart() : value(1) {}
+    ParameterPart(const ParameterPart& other) : value(other.value + 100) {
+        ++parameter_copies;
+    }
+    ~ParameterPart() { ++parameter_dtors; }
+};
+
+struct ParameterRecord {
+    ParameterPart part;
+    int tail;
+};
+
+struct ThrownByParameter {
+    int code;
+};
+
+static void consume(ParameterRecord value) {
+    if (value.tail == 2) {
+        ThrownByParameter error;
+        error.code = value.part.value;
+        throw error;
+    }
+}
+
 int main() {
     // A handler in the caller catches a throw from a callee two frames down.
     int caught = 0;
@@ -223,6 +256,31 @@ int main() {
     }
     if (part_copies != 1) {
         return 14;
+    }
+
+    // A throw out of a callee that took a record by value destroys the parameter
+    // object while unwinding: one copy construction at the call, one destructor
+    // in the callee's exit cleanup, and the caller's object untouched.
+    ParameterRecord parameter_source;
+    parameter_source.part.value = 1;
+    parameter_source.tail = 2;
+    int thrown_part = 0;
+    try {
+        consume(parameter_source);
+    } catch (ThrownByParameter& error) {
+        thrown_part = error.code;
+    }
+    if (thrown_part != 101) {
+        return 15;
+    }
+    if (parameter_copies != 1) {
+        return 16;
+    }
+    if (parameter_dtors != 1) {
+        return 17;
+    }
+    if (parameter_source.part.value != 1) {
+        return 18;
     }
 
     return 42;

@@ -125,7 +125,12 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                             if (!argument_nodes[index]) {
                                 continue;
                             }
-                            auto argument = emit_expression(*argument_nodes[index]);
+                            auto argument = emit_by_value_argument(
+                                *argument_nodes[index],
+                                frontend_parameter_type(constructor, index),
+                                index + 1 < constructor->type->parameters.size()
+                                    ? constructor->type->parameters[index + 1]
+                                    : nullptr);
                             const auto parameter_index = index + 1;
                             if (parameter_index < constructor->type->parameters.size()) {
                                 argument.value = promote(
@@ -537,8 +542,12 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                         if (!constructor_arguments[index]) {
                             continue;
                         }
-                        auto argument =
-                            emit_expression(*constructor_arguments[index]);
+                        auto argument = emit_by_value_argument(
+                            *constructor_arguments[index],
+                            frontend_parameter_type(constructor, index),
+                            index + 1 < constructor->type->parameters.size()
+                                ? constructor->type->parameters[index + 1]
+                                : nullptr);
                         if (!argument.value) {
                             continue;
                         }
@@ -1311,7 +1320,19 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
                 const auto method =
                     methods->second.find("operator" + expression.text);
                 if (method != methods->second.end()) {
-                    auto source = emit_lvalue(*expression.children[1]);
+                    // A compound assignment operator that takes the right
+                    // operand by value gets a caller-built parameter object; a
+                    // reference parameter keeps the operand's address.
+                    const auto declared_argument =
+                        frontend_parameter_type(method->second, 0);
+                    auto source =
+                        declared_argument && !declared_argument->is_reference
+                            ? emit_by_value_argument(
+                                  *expression.children[1], declared_argument,
+                                  method->second->type->parameters.size() > 1
+                                      ? method->second->type->parameters[1]
+                                      : nullptr)
+                            : emit_lvalue(*expression.children[1]);
                     if (!source.value) {
                         return {};
                     }
@@ -1358,8 +1379,15 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
                     source_node = source_node->children[1].get();
                 }
                 Expression source;
-                if (source_node->kind ==
-                    frontend::AstKind::AssignmentExpression) {
+                const auto declared_parameter =
+                    frontend_parameter_type(method, 0);
+                if (declared_parameter && !declared_parameter->is_reference &&
+                    method->type->parameters.size() > 1) {
+                    source = emit_by_value_argument(
+                        *source_node, declared_parameter,
+                        method->type->parameters[1]);
+                } else if (source_node->kind ==
+                           frontend::AstKind::AssignmentExpression) {
                     source = emit_expression(*source_node);
                 } else {
                     source = emit_lvalue(*source_node);
@@ -1578,6 +1606,76 @@ CIRGen::Expression CIRGen::reference_result(ir::Value* call, ir::Function* calle
                                  "reference.result"),
             result_type->element};
 }
+CIRGen::Expression CIRGen::emit_by_value_argument(
+    const frontend::AstNode& node, frontend::TypePtr frontend_parameter,
+    ir::TypePtr ir_parameter) {
+    // A reference parameter names the caller's object, so it is not a
+    // parameter object: the reference-argument paths bind it, and a copy here
+    // would duplicate a whole object for every call.
+    if (frontend_parameter && frontend_parameter->is_reference) {
+        return emit_expression(node);
+    }
+    const bool hidden_pointer =
+        ir_parameter && ir_parameter->kind == ir::TypeKind::Pointer &&
+        ir_parameter->element &&
+        (ir_parameter->element->kind == ir::TypeKind::Struct ||
+         ir_parameter->element->kind == ir::TypeKind::Union);
+    if (!hidden_pointer) {
+        return emit_expression(node);
+    }
+    // An addressable argument is an lvalue: copy-construct the parameter object
+    // from the object it names. Taking the address first also avoids reading the
+    // object twice (the ordinary expression path would load the record and then
+    // this path would read it again).
+    const auto kind = node.kind;
+    const bool addressable =
+        kind == frontend::AstKind::Identifier ||
+        kind == frontend::AstKind::MemberExpression ||
+        kind == frontend::AstKind::SubscriptExpression ||
+        (kind == frontend::AstKind::UnaryExpression && node.text == "*");
+    if (addressable) {
+        const auto reference = emit_lvalue(node);
+        if (reference.value && reference.type &&
+            reference.value->type &&
+            reference.value->type->kind == ir::TypeKind::Pointer &&
+            reference.value->type->element &&
+            ir::same_type(reference.value->type->element, reference.type) &&
+            (reference.type->kind == ir::TypeKind::Struct ||
+             reference.type->kind == ir::TypeKind::Union)) {
+            auto* storage = builder_.create_alloca(reference.type, 0, "argument.copy");
+            // One copy construction of the parameter object, run by the caller.
+            // A nested member's or base's user copy constructor runs from here.
+            emit_copy_construct(storage, reference.value, reference.type);
+            ir::Value* pointer = storage;
+            if (pointer->type != ir_parameter) {
+                pointer = builder_.create(ir::Opcode::BitCast, ir_parameter,
+                                          {storage}, "argument.pointer");
+            }
+            return {pointer, ir_parameter};
+        }
+    }
+    auto argument = emit_expression(node);
+    if (!argument.value || !argument.type ||
+        (argument.type->kind != ir::TypeKind::Struct &&
+         argument.type->kind != ir::TypeKind::Union)) {
+        // A pointer argument is already the address the parameter wants. Only a
+        // record value names an object the caller must build.
+        return argument;
+    }
+    auto* storage = builder_.create_alloca(argument.type, 0, "argument.copy");
+    // A prvalue is written into its final storage directly: C++17 requires the
+    // initialisation of a parameter from a prvalue to be elided, so no copy
+    // constructor runs and the object the callee owns is the only one. A
+    // whole-record store copies every byte on each target.
+    builder_.create_store(argument.value, storage);
+    ir::Value* pointer = storage;
+    if (pointer->type != ir_parameter) {
+        pointer = builder_.create(ir::Opcode::BitCast, ir_parameter, {storage},
+                                  "argument.pointer");
+    }
+    return {pointer, ir_parameter};
+}
+
 CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     if (expression.children.size() < 2 || !expression.children[0] ||
         !expression.children[1]) {
@@ -1757,7 +1855,12 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     if (!argument_nodes[index]) {
                         continue;
                     }
-                    auto argument = emit_expression(*argument_nodes[index]);
+                    auto argument = emit_by_value_argument(
+                        *argument_nodes[index],
+                        frontend_parameter_type(constructor, index),
+                        index + 1 < constructor->type->parameters.size()
+                            ? constructor->type->parameters[index + 1]
+                            : nullptr);
                     if (!argument.value) {
                         return {};
                     }
@@ -1805,11 +1908,16 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                 if (!argument_nodes[index]) {
                     continue;
                 }
-                auto argument = emit_expression(*argument_nodes[index]);
+                const auto parameter_index = index + 1;
+                auto argument = emit_by_value_argument(
+                    *argument_nodes[index], nullptr,
+                    parameter_index <
+                            lambda->second.function->parameters.size()
+                        ? lambda->second.function->parameters[parameter_index]
+                        : nullptr);
                 if (!argument.value) {
                     return {};
                 }
-                const auto parameter_index = index + 1;
                 if (parameter_index <
                     lambda->second.function->parameters.size()) {
                     argument.value = promote(
@@ -1854,16 +1962,29 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                             if (!argument_nodes[index]) {
                                 continue;
                             }
-                            auto argument = emit_expression(*argument_nodes[index]);
-                            if (!argument.value) {
-                                return {};
-                            }
                             const auto parameter_index = index + 1;
                             const ir::TypePtr parameter_type =
                                 parameter_index <
                                         method->second->type->parameters.size()
                                     ? method->second->type->parameters[parameter_index]
                                     : nullptr;
+                            const auto declared_parameter =
+                                frontend_parameter_type(method->second, index);
+                            Expression argument;
+                            if (declared_parameter && declared_parameter->is_reference) {
+                                argument = emit_expression(*argument_nodes[index]);
+                            } else {
+                                // A by-value aggregate parameter is a hidden
+                                // pointer to the caller-built parameter object
+                                // (ADR 0066), so it is not routed through the
+                                // reference-materialising branch below.
+                                argument = emit_by_value_argument(
+                                    *argument_nodes[index], declared_parameter,
+                                    parameter_type);
+                            }
+                            if (!argument.value) {
+                                return {};
+                            }
                             if (parameter_type &&
                                 parameter_type->kind == ir::TypeKind::Pointer &&
                                 argument.value->type &&
@@ -1955,12 +2076,20 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                         if (!argument_nodes[index]) {
                             continue;
                         }
-                        auto argument = emit_expression(*argument_nodes[index]);
+                        const auto parameter_index = index + 1;
+                        const ir::TypePtr parameter_type =
+                            parameter_index <
+                                    method->second->type->parameters.size()
+                                ? method->second->type->parameters[parameter_index]
+                                : nullptr;
+                        auto argument = emit_by_value_argument(
+                            *argument_nodes[index],
+                            frontend_parameter_type(method->second, index),
+                            parameter_type);
                         if (!argument.value) {
                             return {};
                         }
-                        const auto parameter_index = index + 1;
-                        if (parameter_index < method->second->type->parameters.size()) {
+                        if (parameter_type) {
                             argument.value = promote(
                                 argument.value, argument.type,
                                 method->second->type->parameters[parameter_index]);
@@ -2167,7 +2296,14 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                             }
                         }
                     } else {
-                        argument = emit_expression(*argument_nodes[index]);
+                        const auto parameter_type =
+                            index + 1 < method->type->parameters.size()
+                                ? method->type->parameters[index + 1]
+                                : nullptr;
+                        argument = emit_by_value_argument(
+                            *argument_nodes[index],
+                            frontend_parameter_type(method, index),
+                            parameter_type);
                     }
                     if (!argument.value) {
                         return {};
@@ -2192,7 +2328,12 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                             !defaults->second[default_index]) {
                             break;
                         }
-                        auto value = emit_expression(*defaults->second[default_index]);
+                        auto value = emit_by_value_argument(
+                            *defaults->second[default_index],
+                            frontend_parameter_type(method, index),
+                            index < method->type->parameters.size()
+                                ? method->type->parameters[index]
+                                : nullptr);
                         if (!value.value) {
                             break;
                         }
@@ -2263,11 +2404,16 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     if (!argument_nodes[index]) {
                         continue;
                     }
-                    auto argument = emit_expression(*argument_nodes[index]);
+                    const auto parameter_index = index + 1;
+                    auto argument = emit_by_value_argument(
+                        *argument_nodes[index],
+                        frontend_parameter_type(method, index),
+                        parameter_index < method->type->parameters.size()
+                            ? method->type->parameters[parameter_index]
+                            : nullptr);
                     if (!argument.value) {
                         return {};
                     }
-                    const auto parameter_index = index + 1;
                     if (parameter_index < method->type->parameters.size()) {
                         argument.value = promote(
                             argument.value, argument.type,
@@ -2406,11 +2552,10 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         return reference_result(call, method->second,
                                 method->second->type->return_type);
     };
-    // A memory-class aggregate travels as a pointer to a caller-owned copy, and that
-    // copy must come from the argument's **address**: a record value is carried as one
-    // machine word, so storing the loaded value loses everything past it -- a
-    // three-byte record arrived as two bytes on KR16 while KR32's four-byte word hid
-    // it. `copy_record_fields` is the field-by-field copy that keeps every byte.
+    // A memory-class aggregate parameter is a hidden pointer to the parameter
+    // object the caller builds (ADR 0066): `emit_by_value_argument` constructs it
+    // from the argument's address for an lvalue, or materialises a prvalue into
+    // it, and the callee owns and destroys it.
     ir::Function* metadata_function = direct_function;
     if (!metadata_function) {
         metadata_function = dynamic_cast<ir::Function*>(callee.value);
@@ -2486,7 +2631,13 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                 }
             }
         } else {
-            argument = emit_expression(*argument_nodes[index]);
+            const auto parameter_type =
+                index < function_type->parameters.size()
+                    ? function_type->parameters[index]
+                    : nullptr;
+            argument = emit_by_value_argument(
+                *argument_nodes[index],
+                frontend_parameter_type(metadata_function, index), parameter_type);
         }
         if (!argument.value) {
             return {};
@@ -2516,49 +2667,9 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     continue;
                 }
             }
-            // A by-value memory-class aggregate: build the caller's copy here, from
-            // the argument's address, and pass the copy. The pointer type means
-            // create_call_instruction leaves it alone instead of storing the value
-            // as one word.
-            if (!reference_parameter && parameter_type &&
-                parameter_type->kind == ir::TypeKind::Pointer &&
-                parameter_type->element &&
-                parameter_type->element->kind == ir::TypeKind::Struct &&
-                argument.type && argument.type->kind == ir::TypeKind::Struct) {
-                const auto& node = *argument_nodes[index];
-                const bool addressable =
-                    node.kind == frontend::AstKind::Identifier ||
-                    node.kind == frontend::AstKind::MemberExpression ||
-                    node.kind == frontend::AstKind::SubscriptExpression ||
-                    (node.kind == frontend::AstKind::UnaryExpression &&
-                     node.text == "*");
-                ir::Value* source = nullptr;
-                if (addressable) {
-                    const auto reference = emit_lvalue(node);
-                    if (reference.value && reference.value->type &&
-                        reference.value->type->kind == ir::TypeKind::Pointer &&
-                        reference.value->type->element == argument.type) {
-                        source = reference.value;
-                    }
-                }
-                auto* copy = builder_.create_alloca(argument.type, 0, "argument.copy");
-                if (source != nullptr) {
-                    copy_record_fields(source, copy, argument.type);
-                } else {
-                    // No address to read from -- a call returning a record, which
-                    // already arrives as one word. The store keeps the previous
-                    // behaviour rather than inventing a path.
-                    builder_.create_store(argument.value, copy);
-                }
-                argument.value =
-                    copy->type == parameter_type
-                        ? static_cast<ir::Value*>(copy)
-                        : builder_.create(ir::Opcode::BitCast, parameter_type, {copy},
-                                          "argument.pointer");
-                argument.type = parameter_type;
-                arguments.push_back(argument.value);
-                continue;
-            }
+            // A by-value aggregate parameter arrives here already converted to
+            // the pointer to its parameter object (ADR 0066); every other
+            // parameter takes the ordinary conversion and promotion.
             argument = convert_record_argument(argument, *argument_nodes[index],
                                                function_type->parameters[index]);
             argument.value = promote(argument.value, argument.type,
@@ -3296,12 +3407,20 @@ CIRGen::Expression CIRGen::binary_operator_call(ir::Function* method_function,
                                                 Expression self,
                                                 const frontend::AstNode& right) {
     const auto ast_type = function_ast_types_.find(method_function);
-    const bool reference_argument =
+    const frontend::TypePtr declared_argument =
         ast_type != function_ast_types_.end() && ast_type->second &&
-        !ast_type->second->parameters.empty() &&
-        ast_type->second->parameters.front() &&
-        ast_type->second->parameters.front()->is_reference;
-    auto argument = reference_argument ? emit_lvalue(right) : emit_expression(right);
+                !ast_type->second->parameters.empty()
+            ? ast_type->second->parameters.front()
+            : nullptr;
+    const bool reference_argument =
+        declared_argument && declared_argument->is_reference;
+    auto argument = reference_argument
+                        ? emit_lvalue(right)
+                        : emit_by_value_argument(
+                              right, declared_argument,
+                              method_function->type->parameters.size() > 1
+                                  ? method_function->type->parameters[1]
+                                  : nullptr);
     if (!self.value || !argument.value) {
         return {};
     }
@@ -3808,25 +3927,28 @@ ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
                                                  std::vector<ir::Value*> arguments,
                                                  ir::TypePtr result_type,
                                                  const std::string& name) {
-    // A memory-class aggregate argument travels as a pointer to a caller-owned
-    // copy, so the argument value is materialized and its address passed.
+    // Last-resort conversion for a by-value aggregate argument whose parameter
+    // is a hidden pointer: the paths that know the argument's address build the
+    // parameter object before they get here (ADR 0066). A record value that
+    // reaches this point has no address (a call returning a record, or an
+    // operator call reached directly), so it is materialised into the parameter
+    // object and the callee owns and destroys it. A whole-record store copies
+    // every byte on each target.
     if (const auto signature = call_signature(callee)) {
         const auto count = std::min(arguments.size(), signature->parameters.size());
         for (std::size_t index = 0; index < count; ++index) {
             auto* parameter = signature->parameters[index];
             auto* argument = arguments[index];
             if (!parameter || !argument || parameter->kind != ir::TypeKind::Pointer ||
-                !parameter->element || parameter->element->kind != ir::TypeKind::Struct ||
-                !argument->type || argument->type->kind != ir::TypeKind::Struct) {
+                !parameter->element ||
+                (parameter->element->kind != ir::TypeKind::Struct &&
+                 parameter->element->kind != ir::TypeKind::Union) ||
+                !argument->type ||
+                (argument->type->kind != ir::TypeKind::Struct &&
+                 argument->type->kind != ir::TypeKind::Union)) {
                 continue;
             }
             auto* copy = builder_.create_alloca(argument->type, 0, "argument.copy");
-            // One whole-record load and store, which the back end moves as **one
-            // word** -- four bytes on KR32 and two on KR16. A record larger than a
-            // word therefore loses its tail here, and a three-byte record passed by
-            // value is wrong on KR16 for exactly that reason; the copy wants the
-            // argument's address and this path does not have it. Recorded in
-            // implementation.md rather than changed underneath the layout work.
             builder_.create_store(argument, copy);
             arguments[index] =
                 copy->type == parameter

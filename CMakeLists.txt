@@ -149,6 +149,32 @@ if(NOT KRC_KR232_VM)
     endif()
 endif()
 
+# The kr216 emulator is the sibling repository's `kr216-emu` build output, by the
+# same rule as the others: a copy kept in this tree is preferred, the sibling
+# checkout is a Windows-only fallback, and an empty result registers no run test so
+# a host without the emulator stays green.
+set(KRC_KR216_VM "" CACHE FILEPATH "Path to a kr216 emulator binary for the executed tests")
+if(NOT KRC_KR216_VM)
+    foreach(_krc_vm_dir IN ITEMS
+            "${CMAKE_CURRENT_SOURCE_DIR}/vm"
+            "${CMAKE_CURRENT_SOURCE_DIR}/build/vm")
+        if(NOT KRC_KR216_VM AND EXISTS "${_krc_vm_dir}/kr216${CMAKE_EXECUTABLE_SUFFIX}")
+            set(KRC_KR216_VM "${_krc_vm_dir}/kr216${CMAKE_EXECUTABLE_SUFFIX}"
+                CACHE FILEPATH "Path to a kr216 emulator binary for the executed tests" FORCE)
+        endif()
+    endforeach()
+    if(WIN32 AND NOT KRC_KR216_VM)
+        foreach(_krc_sibling_vm IN ITEMS
+                "${CMAKE_CURRENT_SOURCE_DIR}/../kr216/build/windows-msvc-debug/tools/kr216-emu/Debug/kr216.exe"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../kr216/build/windows-msvc-release/tools/kr216-emu/Release/kr216.exe")
+            if(NOT KRC_KR216_VM AND EXISTS "${_krc_sibling_vm}")
+                set(KRC_KR216_VM "${_krc_sibling_vm}" CACHE FILEPATH
+                    "Path to a kr216 emulator binary for the executed tests" FORCE)
+            endif()
+        endforeach()
+    endif()
+endif()
+
 # The disassembler that reads a kr232 image back. The round-trip and frame rows
 # need it, and the tests treat a configured emulator without one as an error
 # rather than silently registering fewer rows. It defaults to `kr232-dis` beside

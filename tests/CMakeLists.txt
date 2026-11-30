@@ -9146,3 +9146,77 @@ endif()
                     "-DEXPECT=Mission ended"
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
     endif()
+
+# By-value aggregate argument ownership (ADR 0066): the caller copy-constructs the
+# parameter object exactly once, the callee owns it and destroys it at exit, the
+# argument source stays untouched, and a prvalue argument is elided. One source
+# runs on KR32, KR232 and KR216; KR16 links it by the same rule as the other
+# aggregate fixtures.
+add_test(NAME krc_link_aggregate_argument_ownership
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_argument_ownership_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    add_test(NAME krc_run_aggregate_argument_ownership
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/aggregate_argument_ownership_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_aggregate_argument_ownership PROPERTIES
+        DEPENDS krc_link_aggregate_argument_ownership)
+endif()
+
+add_test(NAME krc_link_kr16_aggregate_argument_ownership
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
+            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
+            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
+            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_aggregate_argument_ownership.kr16
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
+if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
+    add_test(NAME krc_run_kr16_aggregate_argument_ownership
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR16_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_aggregate_argument_ownership.kr16
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
+    set_tests_properties(krc_run_kr16_aggregate_argument_ownership PROPERTIES
+        DEPENDS krc_link_kr16_aggregate_argument_ownership)
+endif()
+
+if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    add_test(NAME krc_run_aggregate_argument_ownership_kr232
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
+                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_aggregate_argument_ownership_kr232
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
+if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
+    add_test(NAME krc_run_aggregate_argument_ownership_kr216
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR216_VM}
+                -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_aggregate_argument_ownership_kr216
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+endif()

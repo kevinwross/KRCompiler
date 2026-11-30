@@ -112,10 +112,41 @@ private:
                                              std::vector<ir::Value*> arguments,
                                              ir::TypePtr result_type,
                                              const std::string& name);
+    // Emits one argument whose parameter may be a hidden-pointer aggregate
+    // (ADR 0066). For such a parameter it builds the parameter object in the
+    // caller's frame: an lvalue argument is copy-constructed into it exactly
+    // once, and a prvalue argument is materialised there directly (the
+    // guaranteed elision C++17 requires when a parameter is initialised from a
+    // prvalue, so no copy constructor runs for it). The callee owns the object
+    // and destroys it on exit, so no caller cleanup is registered for it.
+    // Answers the ordinary expression for every other parameter, including a
+    // reference-to-record parameter, which names the caller's object.
+    [[nodiscard]] Expression emit_by_value_argument(
+        const frontend::AstNode& node, frontend::TypePtr frontend_parameter,
+        ir::TypePtr ir_parameter);
     // An aggregate larger than eight bytes (or an FP-only aggregate larger than
-    // sixteen) is memory class: it travels as a pointer to a caller-owned copy
-    // (docs/abi.md, KR32 aggregate convention).
+    // sixteen) is memory class: it travels as a pointer to the parameter object
+    // (docs/abi.md, KR32 aggregate convention). A record that is non-trivial for
+    // the purposes of a call is memory class whatever its size, because C++ passes
+    // it by invisible reference so a copy constructor runs at the call site and a
+    // destructor runs for the callee's object (ADR 0066).
     [[nodiscard]] bool is_memory_class_argument(ir::TypePtr type) const;
+    // A record is non-trivial for a call when a user-declared copy or move
+    // constructor, or a destructor, has to run for the parameter object. The
+    // answer comes from the front end's record metadata, which every caller and
+    // callee of the type shares, so a declaration and its definition cannot
+    // disagree about whether the parameter is hidden or a value. Copy
+    // construction recurses into bases and member subobjects; destruction
+    // mirrors `ensure_member_destructor`, which is what the callee can call.
+    [[nodiscard]] bool record_is_nontrivial_for_calls(
+        const frontend::RecordInfo& record) const;
+    [[nodiscard]] bool record_has_user_copy_constructor(
+        const frontend::RecordInfo& record) const;
+    [[nodiscard]] bool record_needs_destructor(const frontend::RecordInfo& record) const;
+    // The front-end type of `callee`'s parameter `index`, or null when the callee
+    // has no recorded declaration type (an external or synthesized entry).
+    [[nodiscard]] frontend::TypePtr frontend_parameter_type(ir::Function* callee,
+                                                            std::size_t index) const;
     // The function type of a direct or indirect callee, or null.
     [[nodiscard]] ir::TypePtr call_signature(ir::Value* callee) const;
     // The IR parameter type: a memory-class aggregate parameter becomes a
@@ -222,6 +253,12 @@ private:
     [[nodiscard]] ir::BasicBlock* owned_landing_pad(ir::BasicBlock* pad) const;
     // Runs a list of cleanups in the given (already reverse-declaration) order.
     void emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups);
+    // Destroys the function's parameter objects, last-declared first. They are
+    // the outermost automatic objects, so they are destroyed after every local
+    // and with the caller's landing pad, never a pad in this frame: a destructor
+    // that throws while they are being destroyed would otherwise unwind into a
+    // copy of the same parameter list and destroy the objects twice.
+    void emit_parameter_cleanups();
     // Emits the cleanups from mark to the end without consuming them: a
     // return path destroys what is live but leaves the list for the fall-through
     // path, which still reaches the scope's exit.
@@ -315,12 +352,6 @@ private:
 
     [[nodiscard]] ir::Value* emit_condition(const frontend::AstNode& expression);
     void emit_branch(ir::BasicBlock* target);
-    // Copies a record field by field from one address to another. A whole-record
-    // store moves one machine word, so this is the only copy that keeps every byte on
-    // a target whose word is narrower than the record. Used for a by-value aggregate
-    // argument and for initialising one record from another when no copy constructor
-    // exists.
-    void copy_record_fields(ir::Value* source, ir::Value* target, ir::TypePtr type);
     // Emits a two-way branch on `condition`, or a one-way branch to `else_block` when
     // the condition is null because the expression it came from already failed. A null
     // operand is not valid IR and a back end faults on it, so the recovery belongs
@@ -445,6 +476,10 @@ private:
         ir::TypePtr element;
     };
     std::vector<LocalCleanup> local_cleanups_;    std::vector<std::size_t> cleanup_marks_;
+    // How many entries at the front of `local_cleanups_` are the parameter
+    // objects. They exist before the body (and before the constructor's member
+    // initialisers), so every exit path destroys them after the locals.
+    std::size_t parameter_cleanup_count_ = 0;
     const frontend::RecordInfo* current_class_ = nullptr;
     // The immutable `this` pointer, loaded once in the entry block and reused
     // for every member lvalue.

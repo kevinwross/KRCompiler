@@ -1067,6 +1067,191 @@ int main() {
     CHECK(calls("Base_ctor_1_lvalue") == 1);
 }
 
+namespace {
+
+// How many calls to `callee` one function emits. Call and invoke count alike: an
+// argument built inside a try is an invoke, and the question is whether the call
+// exists, not which terminator carries it.
+std::size_t calls_in(const krc::ir::Module& module, std::string_view function_name,
+                     std::string_view callee) {
+    std::size_t count = 0;
+    for (const auto& function : module.functions()) {
+        if (!function || function->name != function_name) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target =
+                    dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+                if (target && target->name == callee) {
+                    ++count;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+}  // namespace
+
+TEST_CASE("A by-value aggregate argument copy-constructs the parameter exactly once") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() { value = 1; }
+    Inner(const Inner& other) { value = other.value; }
+    ~Inner() { value = 0; }
+};
+struct Outer {
+    Inner inner;
+    int tail;
+};
+static int take(Outer value) {
+    value.tail = 7;
+    return value.tail;
+}
+int main() {
+    Outer original;
+    return take(original);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // `Outer` declares neither a copy constructor nor a destructor, but its
+    // `Inner` member does, so the record is non-trivial for a call: the parameter
+    // is a hidden pointer to the caller-built object rather than a value.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("@take(ptr<%Outer>") != std::string::npos);
+    // Exactly one copy construction of the parameter object, in the caller, and
+    // none in the callee: the callee works on the object it was handed.
+    CHECK(calls_in(*generated.module, "main", "Inner_ctor_1_lvalue") == 1);
+    CHECK(calls_in(*generated.module, "take", "Inner_ctor_1_lvalue") == 0);
+    // The callee owns the parameter object, so it is the one that destroys it.
+    CHECK(calls_in(*generated.module, "main", "__krc_member_dtor_Outer") >= 1);
+    CHECK(calls_in(*generated.module, "take", "__krc_member_dtor_Outer") >= 1);
+}
+
+TEST_CASE("A constructor and a method taking a record by value copy-construct it once each") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracker {
+    int value;
+    Tracker() { value = 1; }
+    Tracker(const Tracker& other) { value = other.value; }
+    ~Tracker() { value = 0; }
+};
+struct Consumer {
+    int total;
+    Consumer(Tracker value) { total = value.value; }
+    int add(Tracker value) const { return total + value.value; }
+};
+int main() {
+    Tracker source;
+    Consumer consumer(source);
+    return consumer.add(source);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Both the constructor call and the method call take the record by value, so
+    // each builds one parameter object at the call site in `main`; the callee
+    // bodies only use and destroy the object they were handed.
+    CHECK(calls_in(*generated.module, "main", "Tracker_ctor_1_lvalue") == 2);
+    CHECK(calls_in(*generated.module, "Consumer_ctor_1_value",
+                   "Tracker_ctor_1_lvalue") == 0);
+    CHECK(calls_in(*generated.module, "Consumer_add", "Tracker_ctor_1_lvalue") == 0);
+    CHECK(calls_in(*generated.module, "Consumer_ctor_1_value",
+                   "__krc_member_dtor_Tracker") >= 1);
+    CHECK(calls_in(*generated.module, "Consumer_add", "__krc_member_dtor_Tracker") >= 1);
+}
+
+TEST_CASE("A prvalue aggregate argument is materialised into the parameter object") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() { value = 1; }
+    Inner(const Inner& other) { value = other.value; }
+    ~Inner() { value = 0; }
+};
+struct Outer {
+    Inner inner;
+    int tail;
+};
+static Outer make() {
+    Outer result;
+    result.tail = 2;
+    return result;
+}
+static int take(Outer value) {
+    return value.tail;
+}
+int main() {
+    return take(make());
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // C++17 requires a parameter initialised from a prvalue to be elided, so the
+    // object `make` returns is the parameter object: its copy constructor must
+    // not run anywhere in the module.
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        CHECK(calls_in(*generated.module, function->name, "Inner_ctor_1_lvalue") == 0);
+    }
+    // It is still the callee's object, destroyed when `take` returns.
+    CHECK(calls_in(*generated.module, "take", "__krc_member_dtor_Outer") >= 1);
+}
+
+TEST_CASE("A small non-trivial record is passed by hidden pointer on KR32") {
+    const auto generated = generate_cxx(R"SRC(
+struct Small {
+    int value;
+    Small() { value = 1; }
+    Small(const Small& other) { value = other.value; }
+    ~Small() { value = 0; }
+};
+static int take(Small value) {
+    value.value = 7;
+    return value.value;
+}
+int main() {
+    Small original;
+    return take(original);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Four bytes would be the KR32 integer register class for a trivial record;
+    // a copy constructor and a destructor make it memory class instead, so the
+    // constructor and destructor can run (ADR 0066).
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("@take(ptr<%Small>") != std::string::npos);
+    CHECK(calls_in(*generated.module, "main", "Small_ctor_1_lvalue") == 1);
+    CHECK(calls_in(*generated.module, "take", "__krc_member_dtor_Small") >= 1);
+}
+
 TEST_CASE("A catch parameter that is not a class is diagnosed") {
     const auto generated = generate_cxx(R"SRC(
 struct Error {
@@ -1468,4 +1653,34 @@ TEST_CASE("a static const char pointer holds the literal's address") {
     REQUIRE(addresses->elements.size() == 1);
     REQUIRE(addresses->elements.front() != nullptr);
     CHECK(addresses->elements.front()->kind == krc::ir::ValueKind::Global);
+}
+
+TEST_CASE("A class-template body placement-constructs its bound element type") {
+    // `new (storage) T` in a member body is analysed while the instance's `T` is
+    // bound. Lowering the body re-resolves the type-name node, so the type must
+    // come from that analysis: the pattern's `int` stub made the placement new a
+    // pointer bitcast with no constructor call, and a container then destroyed
+    // elements that were never constructed (cpp_vector_objects' `live` counter).
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+};
+template <typename T>
+struct Box {
+    void set(void* storage) { new (storage) T; }
+};
+int main() {
+    char storage[16];
+    Box<Item> box;
+    box.set(storage);
+    return 0;
+}
+)SRC");
+    REQUIRE(generated.module);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("call void @Item_ctor_0_value") != std::string::npos);
+    CHECK(text.find("to ptr<i16>") == std::string::npos);
 }
