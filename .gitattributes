@@ -27,3 +27,12 @@ pnpm-lock.yaml     text eol=lf
 yarn.lock          text eol=lf
 poetry.lock        text eol=lf
 Cargo.lock         text eol=lf
+
+# Guest headers and runtime sources are copied into the staged sysroot and are
+# hashed into objects and images. Keep them LF in every checkout so a Windows
+# checkout stages the same bytes as Linux and ARM64 (the KROs are already
+# identical either way; this makes the raw staged header tree identical too).
+sysroot/include/** text eol=lf
+targets/**/*.s      text eol=lf
+targets/**/*.c      text eol=lf
+targets/**/*.h      text eol=lf
