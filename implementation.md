@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T04:35:00-08:00 — copy assignment, indirect noexcept and member copy-init gate (Windows + Linux), family gate and ARM64
+Revision: 901ee10 (the gated tree; this record commit follows it)
+
+windows-msvc-debug    PASS 1118/1118
+windows-msvc-release  PASS 1118/1118
+linux-gcc-debug       PASS 818/818
+linux-gcc-release     PASS krc_tests 421/421  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 818/818
+linux-sanitize        PASS 818/818
+family gate           PASS 20/20  (krcompiler debug+release 1118, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1117/1117 — the conditional KR216 executed row is not registered without an emulator; krc_tests 5,999 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift)
+not verified: full build-tree cross-host identity (priority 13, in progress); function-pointer noexcept targets are documented as not enforced; clean-snapshot executed rows
+
+This gate covers priority 11 (a user-declared operator= is called on assignment, with member/base/array recursion and deleted-assignment diagnostics), priority 12 (virtual-delete and lambda-body noexcept routing into the terminate pad; function-pointer targets remain documented as not enforced) and priority 14 (explicit member copy-initialisation calls the member copy constructor through the ADR 0066 boundary instead of failing IR verification). The work found two pre-existing KR232 defects — delete through a virtual destructor slot returning 2, and a no-capture lambda called through its function pointer trapping at address 0 — recorded and appended as priorities 18 and 19 rather than fixed here. Counts differ as before: the Linux mirror has no VM binaries and BitWhiz lacks the conditional KR216 row.
+
+
 2026-11-30T03:15:00-08:00 — size-oriented -Os gate (Windows + Linux), family gate and ARM64
 Revision: 5c8746f (the gated tree; this record commit follows it)
 
