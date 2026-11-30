@@ -3,7 +3,8 @@
 **Status:** Draft. The scalar argument/return/frame rules are frozen by
 [ADR 0016](decisions/0016-kr16-scalar-abi.md), stack arguments by
 [ADR 0028](decisions/0028-kr16-stack-arguments.md), and variadic calls by
-[ADR 0029](decisions/0029-kr16-variadic-calls.md); aggregate parameters and
+[ADR 0029](decisions/0029-kr16-variadic-calls.md); aggregate parameters by
+[ADR 0066](decisions/0066-by-value-aggregate-argument-ownership.md), aggregate
 returns by [ADR 0048](decisions/0048-kr16-aggregate-return-destination.md), and
 floating point remains open. The object and link path is
 defined by [ADR 0019](decisions/0019-kr16-object-linker.md).
@@ -79,17 +80,25 @@ because a size threshold decided it. The pointer occupies one argument slot by t
 rule above — `R1`–`R3` in order, or the stack past the third argument — so a
 three-byte record and a pointer cost the same.
 
-Two consequences follow, and both are visible in the emitted code for
+The pointer names the **parameter object**, which the caller builds and the callee
+owns ([ADR 0066](decisions/0066-by-value-aggregate-argument-ownership.md)). Two
+consequences follow, and both are visible in the emitted code for
 `tests/fixtures/c/small_aggregate_argument.cpp`:
 
-1. **The caller owns a copy.** It builds the copy from the argument's address, one
-   store per field, so a record wider than a machine word keeps all of its bytes. A
-   copy made by storing the loaded record instead moves a single word — two bytes on
-   KR16 — and silently drops the tail.
-2. **The callee copies on entry.** `sum` stores the incoming `R1` and then writes
-   each field of the pointed-to record into its own frame slot (`[SP+0]` for a
-   three-byte record), so a write to the parameter changes only the callee's copy.
-   The caller's object is untouched.
+1. **The caller builds the object.** An lvalue argument is copy-constructed into
+   it, field by field or through the record's copy constructor; a prvalue is
+   written into it directly, as C++17 elision requires. The object is allocated in
+   the caller's frame and its address is the hidden pointer.
+2. **The callee uses it in place and destroys it.** `sum` works on the pointed-to
+   record for its whole body — writes to the parameter change only that object —
+   and calls its destructor at exit (normal or during unwinding), because the
+   parameter is the callee's automatic object. The caller's source object is only
+   read and is untouched.
+
+A record that is non-trivial for the purposes of a call (a user copy or move
+constructor, or a destructor to run) is memory class whatever its size, so a small
+class parameter never travels in a register that would bypass its constructor and
+destructor.
 
 An aggregate **return** passes its destination as a hidden stack argument placed after every
 declared argument ([ADR 0048](decisions/0048-kr16-aggregate-return-destination.md)). The caller

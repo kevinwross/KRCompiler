@@ -150,13 +150,14 @@ becomes the program's exit status on every target.
 ### The VM
 
 The VMs are separate programs, not part of this repository. The CTest suite
-finds them through `KRC_KR32_VM`, `KRC_KR16_VM`, and `KRC_KR232_VM`; a sibling
-checkout typically builds them at:
+finds them through `KRC_KR32_VM`, `KRC_KR16_VM`, `KRC_KR232_VM`, and
+`KRC_KR216_VM`; a sibling checkout typically builds them at:
 
 ```
 ..\kr32\build\windows-msvc\Debug\kr32.exe
 ..\kr16\build\windows-ninja\kr16.exe
 ..\kr232\build\gate-kernel\kr232.exe
+..\kr216\build\windows-msvc-debug\tools\kr216-emu\Debug\kr216.exe
 ```
 
 The command shape used by the test suite, and by this manual, is:

@@ -732,3 +732,11 @@ exposed and fixed, except where noted.
    and is outside this ADR's design; the fix belongs in the ADR 0027 cleanup
    chain (record the try body's cleanup mark as coverage for its catch pad).
    Recorded in ADR 0027's errata.
+
+8. **The by-value aggregate argument limit is closed by ADR 0066.** Item 1's
+   remaining edge — a by-value aggregate *argument* copying with the raw ABI copy
+   so a nested user copy constructor never ran for `f(x)` — is superseded:
+   [ADR 0066](0066-by-value-aggregate-argument-ownership.md) makes the caller
+   copy-construct the parameter object exactly once, gives that object to the
+   callee, and has the callee destroy it on every exit. The handler-parameter
+   copy described above is unchanged and keeps its `catch.copy.pad`.

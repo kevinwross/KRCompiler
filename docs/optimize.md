@@ -412,7 +412,7 @@ Ordered as the work should land. "Metric" is what the corpus table (§11) must s
 | E1 | Constant folding | IR | un-folded constant expressions | operands constant, op total | fold a trapping op or a `volatile` operation | instruction count |
 | E2 | Copy propagation / local CSE | IR | duplicated pure computation | SSA value identity | merge loads or anything with memory effects | instruction count |
 | E3 | DCE | IR | unused pure instructions | no users, no side effect | remove `volatile` loads, stores, calls, atomics, EH edges | instruction count |
-| E4 | Single-block alloca promotion | IR | alloca + load/store round trips | one block, address does not escape, **no `V` record** | promote a named variable (debugger would lie) | instruction count, frame bytes |
+| E4 | Single-block alloca promotion | IR | alloca + load/store round trips | one block, address does not escape, **no `V`/`I` record and not volatile** | promote a named variable (debugger would lie) | instruction count, frame bytes |
 | E5 | CFG simplification | IR | unreachable/empty blocks, jumps to jumps | no EH edge crosses the block | break a landing-pad region | branch count |
 | E6 | mem2reg with `phi` | IR | alloca round trips across blocks | **backends lower `phi`**; critical edges split | promote an escaping or `V`-recorded alloca at `-O1` | instruction count, frame bytes |
 | E7 | Global CSE | IR | repeated pure expressions | dominance order fixed and deterministic | cross a call for a value derived from memory | instruction count |

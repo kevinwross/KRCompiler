@@ -134,11 +134,15 @@ Locals are at negative offsets from FP.
 `aggregate_rules` is `MemoryOnly`: every aggregate is memory class whatever its
 size.
 
-A by-value aggregate argument is passed as a hidden pointer to a caller-owned
-copy, and the pointer consumes one integer argument word — R2–R5 in order, or a
-stack slot past the fourth argument. The caller builds the copy; the callee
-copies the object into its own frame on entry, so a write to the parameter leaves
-the caller's object untouched.
+A by-value aggregate argument is passed as a hidden pointer that names the
+parameter object, and the pointer consumes one integer argument word — R2–R5 in
+order, or a stack slot past the fourth argument. The caller builds that object
+once: an lvalue argument is copy-constructed into it (nested copy constructors
+included) and a prvalue is materialised into it directly, as C++17 elision
+requires ([ADR 0066](decisions/0066-by-value-aggregate-argument-ownership.md)).
+The callee owns the object for its whole body — writes to the parameter change
+only that object — and calls its destructor at exit, normal or during unwinding.
+The caller's source object is untouched.
 
 An aggregate return destination is loaded into R6 by the caller just before the
 `CALL`, so R2–R5 stay argument registers. The callee copies the result to that

@@ -1,7 +1,9 @@
 # KDBG symbol and debug format
 
 **Status:** KDBG v1 frozen for the M4 subset; **v1.1 adds records additively**
-(major `1`, minor `1`) and does not change a v1 record's shape. Images carry one
+(major `1`, minor `1`) and does not change a v1 record's shape; **v1.2 adds the
+indirect variable record** (minor `2`, [ADR 0067](decisions/0067-kdbg-indirect-variable.md))
+without changing a v1.1 record's shape. Images carry one
 `.kdbg` debug section built from the textual `.debug_info` bridge. Every VM
 backend emits the bridge: KR32 for its GUI/DAP debugger, KR16 so a `.kr16` can
 carry `.kdbg` at all, KR216 from its backend, and KR232 from its assembler. The
@@ -20,7 +22,7 @@ contract. See [ADR 0009](decisions/0009-kdbg-v1-freeze.md) and
 |---|---|
 | 0 | `KDBG` magic |
 | 4 | major version (`1`) |
-| 6 | minor version (`1` in v1.1; `0` is v1) |
+| 6 | minor version (`2` in v1.2; `1` is v1.1; `0` is v1) |
 | 8 | header size (`64`) |
 | 12 | flags |
 | 16 | target ID |
@@ -58,7 +60,7 @@ unknown tags and reject out-of-bounds or checksum failures.
 | `.kdbg_line` | `Line`: address, source id, line, column |
 | `.kdbg_func` | `Function`: name, start, end, frame size, result type |
 | `.kdbg_sym` | `Symbol`: name, address, size, type |
-| `.kdbg_var` | `Variable`: function, name, frame offset, type, size |
+| `.kdbg_var` | `Variable`: function, name, frame offset, type, size; v1.2 also `VariableIndirect`: the same fields, where the offset names a slot holding the object's address |
 | `.kdbg_type` | `Type` and `Member`: name, size, kind, member layout |
 | `.kdbg_build` | `Build`: compiler, build ID, source count |
 
@@ -67,8 +69,8 @@ Function record's name comes from the .debug_info F record's display
 name, which is Class::method for a member function and the symbol for
 everything else ([ADR 0030](decisions/0030-debug-display-names.md)); a display
 name is not unique, so anything that resolves keeps using the symbol. Records are
-emitted deterministically: sources, lines, functions, symbols, variables, types,
-then build metadata.
+emitted deterministically: sources, lines, functions, symbols, variables, indirect
+variables, types, then build metadata.
 
 Every function's entry address carries a line record for the source line of its
 definition. The bridge labels it `.L<symbol>.begin`; the label and the function
@@ -96,6 +98,7 @@ the assembly text, not from IR debug locations:
 | `.debug_function <display> <symbol> <frame> <result-type>` | `F` | Every lowered function, internal linkage included. `display` is the source name (ADR 0030), `symbol` the linked symbol the V/K/W records name. |
 | `.debug_line <path> <line>` / `.debug_line <line>` / `.debug_line 0` | `L` | The source file and line the following instructions belong to; `0` means "no source line", so no record is written until the next directive. With no directive, a hand-written `.s` falls back to its own line numbers. |
 | `.debug_var <function> <name> <offset> <type> <size>` | `V` | A parameter or named local's frame home. `function` is the symbol. |
+| `.debug_var_indirect <function> <name> <offset> <type> <size>` | `I` | v1.2: a variable whose frame slot holds the address of the object; `type`/`size` describe the object. The same environment as `V`. |
 | `.debug_varinfo <function> <name> <kind> <scope> <flags>` | `W` | The kind (`param`, `local`, `static`), function scope and flags. |
 | `.debug_scope <function> <name> <parent> <start-label> <end-label>` | `K` | A lexical scope; the function scope is the function's range. |
 | `.debug_global <name> <type> <size>` | `G` | A defined global, whatever its linkage. `name` is the source name. |
@@ -218,15 +221,66 @@ until KR232's was added (ADR 0057).
 - A v1.1 reader: a v1 payload (minor `0`) decodes with the new fields empty; a
   v1.1 payload decodes with them populated. A required-but-unknown tag is
   reported as "newer KDBG", never guessed.
+- A v1.2 reader: accepts v1, v1.1 and v1.2 payloads; the v1.2 record is skipped
+  by every earlier reader as an unknown tag, so they list no row for that
+  variable rather than reading the pointer slot as the object.
 - A bridge consumer: KR32's parser is a chain of known letters with no trailing
   error, so `K`, `W`, `A`, `R` are skipped; `P` is already parsed with the same
-  spelling. No existing record's field order changes.
+  spelling, and v1.2's `I` is skipped the same way. No existing record's field
+  order changes.
 
 The encoder writes the v1 sections first (sources, lines, functions, symbols,
-variables, types, build), then `.kdbg_loc` and `.kdbg_scope`, so the order stays
-deterministic for the same input. A `.kdbg_type` section carries a type's `Type`
-record, its `Member` records, then any `Base`/`ArrayType`/`TypeRef` records for
-that type; a reader applies the last three to the named type.
+variables, indirect variables, types, build), then `.kdbg_loc` and `.kdbg_scope`,
+so the order stays deterministic for the same input. A `.kdbg_type` section
+carries a type's `Type` record, its `Member` records, then any
+`Base`/`ArrayType`/`TypeRef` records for that type; a reader applies the last
+three to the named type.
+
+### v1.2 additions
+
+v1.2 is **additive**: minor becomes `2`, no v1.1 tag changes number or payload,
+and the only new fact is how a variable is located. See
+[ADR 0067](decisions/0067-kdbg-indirect-variable.md).
+
+A by-value aggregate parameter is passed as a hidden pointer
+([ADR 0066](decisions/0066-by-value-aggregate-argument-ownership.md)): the callee
+has no frame copy of the record, only an argument slot holding its address. A
+`Variable` record would describe that slot and a debugger would show the pointer
+bytes as the record. The v1.2 record instead says "read the pointer, then read the
+object".
+
+| Section | Type | Tag | Record | Payload (little-endian) |
+|---|---|---|---|---|
+| `.kdbg_var` | 5 | 19 | `VariableIndirect` | function `u32`, name `u32`, frame offset `u32`, type `u32`, size `u32` |
+
+The payload is byte-for-byte the shape of `Variable` (tag 5). The frame offset is
+the same signed 32-bit frame displacement, with the same per-target adapter
+convention. `type` and `size` describe the **object**, never the pointer.
+
+The bridge letter is `I`, with the same field order as `V`:
+`I <function> <name> <frame-offset> <type> <size>`; the KR232 assembler spells it
+`.debug_var_indirect` and the other backends append the record directly. The
+`function` field follows the target's existing `V`/`W` convention (symbol on
+KR32, KR16 and KR232; display name on KR216). `W` gives the variable kind
+(`param`) and the function scope; the variable's source location is its
+function's, from the `F`/`L` records — the format has no per-variable line.
+
+**Consumer contract.** At a stop, `frame_base + (int32)offset` is a slot holding
+the object's address. Read `pointer_width` bytes there (the image header's
+`pointer_width`, little-endian for every current target), take that value as the
+object's address, and read `size` bytes of `type` there; a `type` with members
+expands normally from those bytes. A zero pointer means the slot is not written
+yet (a stop between the entry label and the prologue's argument spill, where
+[ADR 0061](decisions/0061-function-definition-location.md) puts a definition
+breakpoint): show the variable as unavailable and do not read address zero. A
+valid call never passes a null parameter object.
+
+The producer writes one `I` + `W` pair for each hidden-pointer record parameter
+on all four targets, from the compiler-private `<parameter>.indirect` slot IRGen
+fills with the address; that slot is volatile so no optimisation removes the
+store the debugger depends on. The payload's minor is `2` when at least one such
+record is present and stays `1` otherwise, so a consumer requiring only v1.1
+records is not told "newer KDBG" for an image that has none of the new records.
 
 ### JSON dump schema
 
@@ -243,6 +297,7 @@ types; v1.1 adds keys and never renames or retypes a v1 key.
 | `sources` | array of `{id, path}` | always |
 | `functions` | array of `{name, start, end, frame, type}` | always |
 | `variables` | array of `{function, name, offset, size, type}` | always |
+| `indirectVariables` | array of `{function, name, offset, size, type}` | v1.2 |
 | `variableInfo` | array of `{function, name, kind, flags, scope}` | v1.1 |
 | `locations` | array of `{function, name, reg, fp, start, end}` | v1.1 |
 | `scopes` | array of `{function, name, parent, start, end}` | v1.1 |
@@ -273,6 +328,13 @@ alloca is `<variable>.addr.<n>`: it is recorded too, with the `.addr` marker
 removed and the numeric suffix kept (`x.12`), so the two declarations stay two
 rows. A promoted source variable would invalidate its record, which is why the
 pass refuses `<variable>.addr` and `<variable>.addr.<n>`.
+
+A by-value record parameter has no such alloca: it is the callee's object reached
+through a hidden pointer (ADR 0066). IRGen spills that pointer to a
+`<parameter>.indirect` slot and the backend records it as a `VariableIndirect`
+record (v1.2, ADR 0067) with the record type and members, so the debugger reads
+the live object through the pointer. The slot is volatile: no pass promotes or
+drops a store the debugger reads but the program does not.
 
 The driver passes `promote_recorded = false` for kr232 and kr216 at every level:
 neither backend emits a register location (`.kdbg_loc`/`P`), so `-O2` does not

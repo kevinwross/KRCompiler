@@ -37,7 +37,7 @@ Boolean feature flags: `has_fpu`, `has_matrix`, `has_atomics`, `has_threads`, `h
 
 | Field | Type | Meaning |
 |---|---|---|
-| `aggregate_rules` | enum | `MemoryOnly`: every by-value aggregate travels through a hidden pointer. `RegistersOrMemory`: an aggregate of 8 bytes or less stays in integer registers, and every larger one is memory class. |
+| `aggregate_rules` | enum | `MemoryOnly`: every by-value aggregate travels through a hidden pointer. `RegistersOrMemory`: a **trivial** aggregate of 8 bytes or less stays in integer registers and every larger one is memory class; an aggregate non-trivial for the purposes of a call is memory class whatever its size (ADR 0066). |
 
 ## The per-target descriptor
 

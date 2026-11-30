@@ -141,13 +141,18 @@ debugger's frame record is `frame = 0` with the return PC at `FP + 4`.
 `aggregate_rules` is `MemoryOnly`: every aggregate is memory class whatever its
 size, and no size threshold classifies one.
 
-A by-value aggregate argument travels as a hidden pointer to a caller-owned copy
-and consumes one integer argument word — R2–R5 in order, or a stack slot past the
-fourth. The caller builds the copy; the callee copies the object into its own
-frame on entry, so a write to the parameter leaves the caller's object untouched.
-The copy is **size-exact**: whole 4-byte words, then a 2-byte halfword and a byte
-for the tail. A three-`char` record must move three bytes, not four — the defect
-ADR 0046 records for the existing backends is the reason this sentence exists.
+A by-value aggregate argument travels as a hidden pointer that names the
+parameter object and consumes one integer argument word — R2–R5 in order, or a
+stack slot past the fourth. The caller builds that object once: an lvalue
+argument is copy-constructed into it (nested copy constructors included) and a
+prvalue is materialised into it directly, as C++17 elision requires
+([ADR 0066](decisions/0066-by-value-aggregate-argument-ownership.md)). The callee
+owns the object for its whole body, works on it in place, and calls its
+destructor at exit, normal or during unwinding; the caller's source object is
+untouched. The object itself is built **size-exactly**: whole 4-byte words, then
+a 2-byte halfword and a byte for the tail. A three-`char` record must move three
+bytes, not four — the defect ADR 0046 records for the existing backends is the
+reason this sentence exists.
 
 An aggregate return destination is loaded into R6 by the caller **after**
 argument evaluation, so an argument that itself returns an aggregate cannot

@@ -351,18 +351,21 @@ Copy-Item ..\kr32\build\windows-msvc\Debug\kr32.exe  vm\krc_kr32.exe
 Copy-Item ..\kr16\build\windows-ninja\kr16.exe       vm\krc_kr16.exe
 Copy-Item ..\kr232\build\windows-msvc\kr232.exe      vm\kr232.exe
 Copy-Item ..\kr232\build\windows-msvc\kr232-dis.exe  vm\kr232-dis.exe
+Copy-Item ..\kr216\build\windows-msvc-debug\tools\kr216-emu\Debug\kr216.exe vm\kr216.exe
 cmake --preset windows-msvc-debug --fresh
 ```
 
-The cache variables are `KRC_KR32_VM`, `KRC_KR16_VM`, `KRC_KR232_VM`, and
-`KRC_KR232_DIS`. A configured `KRC_KR232_VM` with no disassembler beside it is a
-configuration error, not a quietly smaller suite. Resolution
-order is `vm/`, then the legacy `build/vm/`, then — Windows only — the sibling
-checkout's build tree (`../kr32/build/windows-msvc/Debug/kr32.exe`,
+The cache variables are `KRC_KR32_VM`, `KRC_KR16_VM`, `KRC_KR232_VM`,
+`KRC_KR216_VM`, and `KRC_KR232_DIS`. A configured `KRC_KR232_VM` with no
+disassembler beside it is a configuration error, not a quietly smaller suite.
+Resolution order is `vm/`, then the legacy `build/vm/`, then — Windows only — the
+sibling checkout's build tree (`../kr32/build/windows-msvc/Debug/kr32.exe`,
 `../kr16/build/windows-ninja/kr16.exe`,
-`../kr232/build/windows-msvc/kr232.exe`). **On Linux none of the sibling
-fallbacks apply**, so a Linux host with no copies in `vm/` silently registers no
-executed rows and still passes. Copy the binaries in before concluding a Linux
+`../kr232/build/windows-msvc/kr232.exe`,
+`../kr216/build/windows-msvc-debug/tools/kr216-emu/Debug/kr216.exe`). **On Linux
+none of the sibling fallbacks apply**, so a Linux host with no copies in `vm/`
+silently registers no executed rows and still passes. Copy the binaries in before
+concluding a Linux
 row is green.
 
 ## 7. Where the binaries and installed files go
