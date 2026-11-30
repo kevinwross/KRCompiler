@@ -20,6 +20,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 ## Specifications
 
+- [stdlib.md](stdlib.md) — the shipped C++ standard-library subset: each header's reachable declarations, the element requirements, the declarations that are present but not reachable, and what is absent.
 - [toolchain-embedding.md](toolchain-embedding.md) — `krc::toolchain` and `krc::debug`: package, call sequence, ownership, errors, and listing.
 - [abi.md](abi.md) — C/C++ ABI, data models, calling conventions, mangling, EH and RTTI. The KR32 C ABI is frozen by [ADR 0001](decisions/0001-kr32-c-abi-freeze.md); the C++/EH sections are draft.
 - [abi-kr16.md](abi-kr16.md) — KR16 IP16 scalar ABI, frame layout, and link rules. Draft.

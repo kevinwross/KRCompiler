@@ -683,9 +683,29 @@ Known limits:
 
 `sysroot/include` ships a freestanding subset, not a full C++ standard library:
 `<array>`, `<exception>`, `<functional>`, `<memory>`, `<stdexcept>`, `<string>`,
-`<tuple>`, `<typeinfo>`, `<utility>`, and `<vector>`. These headers implement
-what the compiler supports; a program that needs a facility the subset omits
-fails at compile time or at link, not silently.
+`<tuple>`, `<typeinfo>`, `<utility>`, and `<vector>`. [stdlib.md](stdlib.md) is
+the reference for the subset: it names every reachable declaration per header,
+the element requirements, the declarations that are present but not reachable,
+and the facilities the subset omits.
+
+A vector inserts and removes elements at any position. `insert(position, value)`
+shifts the elements at and after `position` one place right by assignment and
+grows the storage with `reserve` when it is full. `erase(position)` removes one
+element and `erase(first, last)` removes the half-open range; both shift the
+survivors down by assignment and destroy each removed element exactly once. The
+element type must be default-constructible and copy-assignable, and its own
+assignment operator runs for every shift, so a vector of a resource-owning type
+moves that resource rather than field-copying it. `erase` carries its range form
+as a defaulted second parameter because the front end cannot call two members of
+one name that differ in argument count.
+
+A front-end limit shapes all of these headers: a member function is selected by
+name and constness, not by its argument list, so a header declares at most one
+signature per member name. Some `<string>` declarations do not follow that rule
+and are not reachable — `append(const char*, size_t)`, `append(const string&)`,
+`operator+=(const string&)`, and `operator=(const char*)`; [stdlib.md](stdlib.md)
+records each failure. The rest of the subset compiles and runs on the targets
+that support C++.
 
 Exceptions use the C++ ABI runtime — `libkrcrt.kro` on KR32, `libc.c` on KR216,
 `libc_full.c` on KR232 — plus `eh.s`. A program that throws must link both,
