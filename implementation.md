@@ -494,6 +494,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T12:40:00-08:00 — frame-aware -Os tier gate (Windows + Linux), family gate and ARM64
+Revision: 37463d3 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1170/1170
+windows-msvc-release  PASS 1170/1170
+linux-gcc-debug       PASS 849/849
+linux-gcc-release     PASS krc_tests 449/449  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 849/849
+linux-sanitize        PASS 849/849
+family gate           PASS 20/20  (krcompiler debug+release 1170, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1169/1169 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,117 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: external header roots outside --root-map (priority 7 in progress); dynamic function-pointer noexcept targets (documented); the documented conservative refusals of the frame model
+
+This gate covers priorities 4 and 15: the size-inlining budget now prices frame growth and direct-displacement limits, so KR216 and KR232 use the -Os size policy with no file growing across a 2,205-compile sweep; the KR32 producer-move peephole runs at -O2 with no growth; and the constant matrix keeps the measured caps, charges and floor. The first BitWhiz attempt failed on a transient SSH timeout to the host; an immediate reachability check succeeded and the retry passed, so the failure was network reachability, not the build. The ARM64 run again appended its tester-log entry without a manual edit.
+
+
 2026-11-30T10:57:00-08:00 — clean-snapshot gate (Windows, Linux and ARM64), priority 9
 Revision: 3b98647 (the gated tree; the two batches it covers are 9e89451 plus this docs commit)
 
