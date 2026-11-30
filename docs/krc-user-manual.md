@@ -679,10 +679,13 @@ A destructor and a copy or move constructor are non-throwing unless declared
 `noexcept(false)`, as the language requires. An exception that escapes one of
 them terminates the program with the uncaught-exception status 134 instead of
 propagating to an enclosing handler: that covers a destructor that throws while
-the stack is already unwinding, and a by-value parameter's copy constructor
-([ADR 0068](decisions/0068-implicit-noexcept.md)). Only that implicit rule is
-modelled — `noexcept` on other functions, and a destructor or copy constructor
-reached through a vtable or a function pointer, are not part of it.
+the stack is already unwinding, a by-value parameter's copy constructor, a
+`delete` that dispatches through a virtual destructor slot, and a call inside a
+lambda body invoked through its function pointer
+([ADR 0068](decisions/0068-implicit-noexcept.md), with its 2026-11-30
+amendment). Only that implicit rule is modelled — `noexcept` on other functions is
+not, and a call through a function pointer whose target is not statically known is
+not routed to a terminate pad.
 
 ## 11. Command reference
 

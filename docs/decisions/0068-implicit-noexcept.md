@@ -134,3 +134,76 @@ inherited destructor clone — are non-throwing by construction.
 - Emit a terminating pad per call site: rejected. Every pad is a block and a
   region; one pad per function is enough because the action is identical, which
   is what the catch-copy case already does with one pad per handler.
+
+## Amendment: indirect calls and generated bodies (2026-11-30)
+
+The original decision left two gaps unrouted. Both are now closed where the
+compiler can prove the contract, and the remaining limit is named exactly.
+
+### A virtual destructor slot carries the static type's contract
+
+`delete p` on a polymorphic type loads the deleting-destructor function pointer from
+the vtable and calls it indirectly. The compiler knows the slot's declared target:
+the static type's destructor. If that destructor is implicitly non-throwing (or
+declared `noexcept`), the indirect call is routed to the enclosing function's
+`noexcept.pad` exactly as a direct destructor call is. The rule is sound for a valid
+program because a virtual function with a non-throwing exception specification
+requires every override to be non-throwing too ([except.spec]); a program that
+declares a `noexcept(false)` override of a non-throwing virtual destructor is
+ill-formed and is not diagnosed here, so in that invalid program the call terminates
+where the source says it may throw.
+
+`delete[]` through a virtual element destructor takes the same decision, using the
+same static-type destructor.
+
+### A body generated inside another function owns its noexcept state
+
+A lambda body is emitted as its own IR function while the enclosing function's
+lowering state is still live, so it used to inherit the enclosing function's
+"current function" for the noexcept bookkeeping and emitted no pad of its own: a
+destructor or copy constructor call inside the lambda stayed a plain call and its
+exception unwound through the function-pointer invocation into the caller's handler.
+The lambda's generation now saves the enclosing function's noexcept state, makes the
+lambda function the current noexcept owner, and emits the lambda's `noexcept.pad`
+before returning. The same applies to a lambda with captures.
+
+`noexcept_function_pointer_terminate.cpp` reaches a throwing copy construction
+through a lambda invoked by its function pointer and requires exit 134.
+
+### What is still not enforced
+
+- **A call through a function pointer whose target is not statically known.** The
+  contract belongs to the target function, and the compiler does not track a
+  pointer value to a destructor or constructor. Adding a terminate pad to every
+  indirect call would terminate ordinary function-pointer calls that may legally
+  throw, so none is added and the exception propagates as before. This is the
+  documented limit, not a routing gap the compiler can close without whole-program
+  pointer analysis.
+- **Synthesized bodies built during another function's lowering.** The synthesized
+  member destructor, the global constructor/destructor wrappers, and the
+  `__krc_init_globals`/`__krc_destroy_globals`/`main` wrappers still emit their
+  destructor calls as plain calls, because their generation does not take over the
+  noexcept owner the way a lambda body now does. A throw from one of them therefore
+  leaves the wrapper as an ordinary exception; it reaches the C runtime entry (or
+  the enclosing direct call) and exits 134 through the uncaught-exception path
+  rather than through a `noexcept.pad`. No user `catch` can observe the difference,
+  because those wrappers run before `main`'s body or after it returns, so the
+  observable status is 134 either way. Moving their generation onto a per-function
+  noexcept owner is the same follow-up the original decision named.
+- **A destructor declared `noexcept(false)`.** It keeps its declared specification:
+  only the unwinding-cleanup case forces terminate.
+
+### Evidence
+
+`noexcept_virtual_destructor_terminate.cpp` throws from `Derived::~Derived` reached
+through `Base`'s virtual destructor slot and requires 134 on KR32;
+`noexcept_function_pointer_terminate.cpp` throws from a copy constructor inside a
+lambda body reached through its function pointer and requires 134 on KR32.
+`test_irgen.cpp` pins the `noexcept.pad` on a virtual `delete` and on the lambda
+function, and that the `noexcept(false)` opt-out still propagates. The two executed
+fixtures have no KR232 row: KR232's indirect paths are broken independently of this
+routing — a `delete` through a virtual destructor slot does not reach the derived
+destructor, and a lambda invoked through its function pointer traps at a null
+instruction — so a KR232 exit-134 assertion would test those defects, not this
+contract. The IRGen decision is target-independent and the IR check covers both
+targets.

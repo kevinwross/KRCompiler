@@ -291,12 +291,16 @@ compiler-generated pad that ends the old catch and calls
 
 Minimal implicit `noexcept` ([ADR 0068](decisions/0068-implicit-noexcept.md)): a
 destructor and a copy or move constructor are non-throwing unless declared
-`noexcept(false)`, so a direct call to one unwinds into a per-function pad that
-calls `__krc_eh_terminate` and exits 134. That pad is an ordinary landing-pad
-region, so a function whose only exception-relevant call is such a destructor
-carries the descriptor and the EH scratch slot described above. A destructor
-that throws while the stack is unwinding terminates whatever it declared; an
-indirect call (a function pointer or a virtual destructor slot) is not routed.
+`noexcept(false)`, so a call to one unwinds into a per-function pad that calls
+`__krc_eh_terminate` and exits 134. That pad is an ordinary landing-pad region, so
+a function whose only exception-relevant call is such a destructor carries the
+descriptor and the EH scratch slot described above. A destructor that throws while
+the stack is unwinding terminates whatever it declared. The route follows the
+contract through an indirect call where the target is known: a `delete` that
+dispatches through a virtual destructor slot uses the static type's destructor, and
+a lambda body emitted while another function is being lowered carries its own pad.
+A call through a function pointer whose target is not statically known is not
+routed.
 
 **Unwinder and runtime split.** `targets/kr232/runtime/eh.s` provides
 `__cxa_throw`, `_Unwind_Resume`, `__krc_eh_lookup(pc)` and the walk:
