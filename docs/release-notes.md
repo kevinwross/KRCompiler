@@ -79,9 +79,20 @@ the register it is needed in, an identity cast removed — belongs to lowering
 rather than to a level (`D-049`), which is why `-O0` also improves on the
 pre-optimiser compiler.
 
-**`-O2` and `-Os`** take the aggressive path: the text pipeline runs to a second
-fixed point, and the second result is kept only when it makes the text smaller,
-so repetition cannot inflate code.
+**`-O2`** takes the aggressive path: it inlines a one-call-site leaf, promotes
+named locals on KR32 and KR16, and runs the text pipeline to a second fixed
+point, keeping the second result only when it makes the text smaller, so
+repetition cannot inflate code.
+
+**`-Os`** is the size tier. It runs `-O2`'s passes with a size-oriented inlining
+policy — a body used at several call sites is inlined only when a strict
+no-growth budget shows its copies cost no more than the calls and frame it
+removes — plus two size-only text peepholes: producer-move coalescing on KR32
+and store/load forwarding on KR16. Its text is never larger than `-O2`'s and is
+smaller on the fixtures built to exercise the policy (−34.8% on
+`tests/fixtures/c/os_size.c` and −8.21% on the KR16 runtime). KR216 and KR232 run
+`-O2`'s pipeline at `-Os`, because IR inlining on those targets can widen an
+address encoding. See [ADR 0069](decisions/0069-size-optimisation-tier.md).
 
 Measured against the pre-optimiser compiler, on the corpus the benchmarks record
 in `benchmarks/size.tsv` and `benchmarks/ticks.tsv`:

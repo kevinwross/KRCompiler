@@ -53,7 +53,7 @@ sibling project did, and §5 explains why its order was right for it and wrong h
 |---|---|
 | The pipeline in the plan has an optimiser between the verifier and target lowering. | `plan.md` §7.1 line 508: `-> optimiser (-O0/-O1)`. |
 | The CLI contract names `-O0`/`-O1`. | `plan.md` §15.1 line 1227: `-g -O0 -O1`. |
-| Both flags are parsed and listed, `-O1` is the default, and `-O1` output is byte-identical to a build with no flag. | `src/tools/krc/main.cpp` option table; `cmake/CheckLevelIdentity.cmake` and the `krc_optimization_levels` test assert the identity. |
+| The four levels are parsed and listed, `-O1` is the default, and `-O1` output is byte-identical to a build with no flag. `-O2` adds inlining, promotion of named locals and a second text fixed point; `-Os` is the size tier of §14. | `src/tools/krc/main.cpp` option table; `cmake/CheckLevelIdentity.cmake` and the `krc_optimization_levels` test assert the identity, the determinism of `-O1`/`-O2`/`-Os`, and that `-O0` differs. |
 | The `-O1` pass list is specified in the plan. | `plan.md` §8.8 line 645: "mem2reg, constant folding, dead code elimination, common subexpression elimination, copy propagation, CFG simplification, branch folding, peepholes, graph-colouring register allocation. No inlining, LTO, loop-invariant code motion, or vectorisation in v1." |
 | Of that list, most of it now exists. At `-O1`: constant folding, local CSE (E2), dead code elimination (E3), single-block alloca promotion (E4), empty-block elimination (E5), cross-block promotion with `phi` (E6), a register allocator over values whose live range is one block, and the branch-to-next-label peephole (P2). There is still no pass manager — the driver calls each pass in order — and no machine IR. | `src/ir/passes.cpp` (`constant_folding`, `copy_propagation`, `alloca_promotion`, `empty_block_elimination`, `dead_code_elimination`, `fold_identity_casts`), `src/ir/mem2reg.cpp` (`promote_cross_block_allocas`, `split_critical_edges`), `src/backend/register_allocator.cpp` (`keep_local_allocations`), `src/backend/peephole.cpp` (`remove_redundant_jumps`). The driver runs them and re-verifies the module afterwards. |
 | Both backends emit **text** instruction by instruction, appending to a `std::string`. | `Kr32Backend::emit_function`/`emit_instruction` (`kr32_backend.cpp:958`, `:1155`); `kr16_backend.cpp` has the same shape. |
@@ -585,6 +585,7 @@ shortfall names the number rather than being marked "in progress".
 | **OG3** | `phi` lowering + mem2reg (E6, F1) | `phi` lowering and cross-block promotion land, a fixture whose loop-carried value survives promotion, and the IR dump shows `phi` compiled by both backends. The original "further ≥10%" figure is withdrawn: it assumed a phi copy costs more than the load it replaced | **closed as unreachable, not outstanding**: both landed and E6 measured **−120 instructions (−0.3%)**, because a phi copy costs one store where the load it replaces cost one load. `benchmarks/` shows no further 10% to have, so the target is withdrawn rather than chased |
 | **OG4** | Layer 3 (machine IR + allocation) | frame bytes down ≥50% on the corpus and instruction count down ≥15%; `-O1` still line-accurate under the debugger; KR16 measured separately and reported, not assumed | **half met**: instruction count −15.5% and KR16 measured and reported (ADR 0049); **frame bytes are down 28.9% on the corpus** (30,464 → 21,664) and 45.1% on `kr32/libc.c`, because a value the allocator keeps in a register no longer reserves a slot. The remaining gap is what must keep its slot — parameters, allocas and `.addr` variables the debugger names — and the machine IR that would address the rest does not exist. **The line-accuracy half is measured and holds with one named exception**: over 26 corpus programs, two source lines lose their address at `-O1` (`control.c`'s `continue;` and `break;`), because E5 eliminates the single-`br` block each lowers to, and `krc_debug_dap_session_o1` places a verified breakpoint in an `-O1` image, stops in `main` at the requested line and reads a local's value |
 | **OG5** | Layer 4 + `-O1` as a product | the bounded peephole landed, `-O1` documented in `docs/release-notes.md`, the metric table checked in and current, and the suite green at both levels on six configurations | **met**: the branch-to-next-label peephole landed (P2), `docs/release-notes.md` now documents both levels and their measured effect, `benchmarks/size.tsv` and `ticks.tsv` are regenerated at this revision, and the six-configuration clean gate at `c8b70b2` passed 875/875 with 44 executed `-O1` tests |
+| **OG6** | the `-Os` size tier (§14) | `-Os` text is not larger than `-O2`'s on the measured corpus and runtimes, on a fixture sweep of every file that compiles as one unit on each target, and is strictly smaller on the two fixtures built to exercise the size policy; both fixtures execute at `-O0`, `-O1`, `-O2` and `-Os`; `-Os` is deterministic, and `-O2`'s text does not move | **met**: KR32 corpus 33,764 → 33,640 bytes, KR32 runtime 82,644 → 82,412, KR16 runtime 17,146 → 15,738, `os_size.c` 448 → 292 and `os_size.cpp` 640 → 492; the sweep finds no file larger on any target (KR32 573 files: 180 smaller/393 equal; KR16 501: 463/38; KR232 533 and KR216 540: all equal). `krc_os_size_{c,cpp,kr16,kr216,kr232}`, `krc_link/run_os_size_*`, `krc_run_os_size_cpp_*`, `krc_kr16_os_size_image`/`krc_run_kr16_os_size` and `krc_determinism_os_object` cover it ([D-057](../plan.md#appendix-a--decision-log), [ADR 0069](decisions/0069-size-optimisation-tier.md)) |
 
 Each gate is recorded in `implementation.md` under `## Gate verification` in the existing shape,
 with the corpus table as its evidence.
@@ -635,3 +636,125 @@ path that owns every slot address (ADR 0051, proposed) and scope ranges in KDBG 
   KDBG, except the KDBG extension that §10 option C would require as its own ADR.
 - It ran no build. The measurements used the binary already in `build/windows-msvc-debug`; the
   test suite was not run and no pass was implemented.
+
+---
+
+## 14. The size tier (`-Os`)
+
+`plan.md` §8.8 and D-052 said `-Os` took the `-O2` path in v1. D-057 and
+[ADR 0069](decisions/0069-size-optimisation-tier.md) make it a distinct tier, and this section is
+its contract. It is a size tier in the same sense as the levers in §6: it changes **how** an
+existing cost is paid, not what the program computes. `-O0`, `-O1` and `-O2` do not move; in
+particular, `-O2`'s emitted text is byte-for-byte what it was before the tier existed.
+
+### 14.1 What the tier adds
+
+`-Os` runs the `-O1`/`-O2` pass list and text pipeline as they are, then adds three decisions. It
+does not add a pass manager, a machine IR, or a second representation: each decision either reuses
+the IR inliner or is a bounded text rewrite like the Layer 4 peepholes.
+
+**Size inlining (`src/ir/inline.cpp`, `InlinePolicy::Size`).** A single-call-site leaf is still
+inlined — whether or not the budget can price its instructions — because the body only relocates
+while the CALL, the callee frame and its `.cpp_except` descriptor disappear, so that inline can only
+shrink. The `-Os` body cap is 64 IR instructions instead of `-O2`'s 12 for that reason. A body used
+at several call sites is inlined only when
+
+```
+(call_sites - 1) * body_cost <= call_sites + 6
+```
+
+`body_cost` charges each IR instruction the largest machine expansion the backends produce for it,
+so an integer operation costs four instructions (two operand loads, the operation, and a result
+store), a load two, a store three, and a conversion three. The `call_sites` term is the CALL
+instruction each inlined site removes, and the 6 is the smallest prologue/epilogue every backend
+emits. The budget is deliberately one-sided: if it cannot show that the copies cost no more than the
+calls and frame the inline removes, the callee is not inlined. It refuses recursion, an
+address-taken callee, a callee named by a global initializer, more than eight call sites, and any
+instruction whose lowering is unbounded or a 64-bit pair (`select`, an aggregate or intrinsic copy,
+a helper-lowered op, an `i64` arithmetic instruction).
+
+**KR32 producer-move coalescing (`coalesce_producer_moves`).** The emitter computes a value in
+`R12`–`R15` and copies it to an argument or return register with a `MOV`; that copy is one word per
+computed value. The pass rewrites the producer to write the destination directly and drops the move.
+Unlike the `-O1` copy coalescer, which refuses a rewrite across a branch-target label, this one uses
+the shared text CFG's liveness (`machine::build_control_flow` + `compute_liveness`) to accept the
+rewrite when the scratch register is dead on every successor. The destination must be untouched
+between the producer and the copy, and the producer must be a three-operand integer operation — the
+two constraints together are what keeps an earlier value of the destination from being observed.
+
+**KR16 store/load forwarding (`forward_kr16_store_loads`).** On the 64 KiB target every `-O1`-shaped
+value can cost a store and a reload. When `ST [SP+k],Rd` (or `STB`) is followed by `LD Rd,[SP+k]`
+(or `LDB`) of the same width with only `.Ldbg` line labels or the IR-entry `.entry` label between
+them — labels nothing branches to — the reload is removed. A different destination register is left
+alone: replacing the load with a `MOV` would cost the same two bytes.
+
+KR216 and KR232 run `-O2`'s pipeline unchanged. Their addressing makes a larger caller frame widen
+an address encoding, so relocating a body into the caller can cost bytes even at one call site; a
+fixture sweep measured growth on two files per target (`aggregate_arguments.cpp` +39 and
+`longlong_arith.c` +31 on KR216; `aggregate_arguments.cpp` +1 and `copy_constructor_only.cpp` +15 on
+KR232). A frame-size-aware budget would be needed to make the size policy safe there.
+
+### 14.2 Measurements
+
+Text bytes are the sum of the KRO object's `text` sections, read from `krc -c --emit-object` (with
+`--emit-object` and `--target` as needed). `.text` is the executed code; `.cpp_except`, `.data` and
+`.debug_info` are not counted.
+
+| Set | `-O1` | `-O2` | `-Os` | `-Os` vs `-O2` |
+|---|---:|---:|---:|---:|
+| KR32 corpus, 22 executable files (`tier1/*.c`, `tier2/*.c`, `tier2/*.cpp`) | 37,996 | 33,764 | 33,640 | **−124 (−0.37%)** |
+| `targets/kr32/runtime/libc.c` | 89,916 | 82,644 | 82,412 | **−232 (−0.28%)** |
+| `targets/kr16/runtime/libc.c` | 17,834 | 17,146 | 15,738 | **−1,408 (−8.21%)** |
+| `targets/kr216/runtime/libc.c` | 31,808 | 31,788 | 31,788 | 0 |
+| `targets/kr232/runtime/libc_full.c` | 86,638 | 86,495 | 86,495 | 0 |
+| `tests/fixtures/c/os_size.c` (the policy fixture) | 572 | 448 | 292 | **−156 (−34.8%)** |
+| `tests/fixtures/c/os_size.cpp` (the C++ policy fixture) | 760 | 640 | 492 | **−148 (−23.1%)** |
+
+No measured file is larger at `-Os` than at `-O2`. The corpus delta is entirely the KR32
+producer-move coalescing (ten files change; the largest is `balanced-tree.cpp`, −48 bytes), because
+no corpus file is a `static` multi-call-site leaf — the inlining policy is what the two fixture
+files exercise, and `os_size.c`/`os_size.cpp` are −34.8% and −23.1%. The KR16 runtime is the
+store/load forwarding: 419 reloads in `kr16/libc.c` disappear and no instruction is added. KR216 and
+KR232 are identical by design, as §14.1 explains.
+
+A fixture sweep over `tests/fixtures/c` (573 files that compile as one unit for KR32, 501 for KR16,
+533 for KR232 and 540 for KR216) is the wider check: on KR32 180 files are smaller and 393 equal, on
+KR16 463 smaller and 38 equal, and on KR232 and KR216 none differ. No file on any target grows.
+
+The two policy fixtures run at every level. `krc_link_os_size_{o0,o1,o2,os}` /
+`krc_run_os_size_{o0,o1,o2,os}` execute the C fixture at all four, `krc_link/run_os_size_cpp_{o2,os}`
+run the C++ one at the two compared levels, `krc_kr16_os_size_image`/`krc_run_kr16_os_size` run the
+C fixture as a KR16 image at `-Os`, `krc_os_size_kr216`/`krc_os_size_kr232` pin "not larger" on the
+targets where the policy is off, `krc_determinism_os_object` builds the fixture twice at `-Os`, and
+`krc_optimization_levels` asserts that `-Os` is deterministic and is not the `-O1` text.
+
+Reproduction, from the repository root with a configured Windows debug build:
+
+```powershell
+$krc = "build\windows-msvc-debug\host\bin\Debug\krc.exe"
+foreach ($level in "-O2", "-Os") {
+  & $krc -c --emit-object $level tests\fixtures\c\os_size.c -o "$env:TEMP\os_size$level.kro"
+  # sum the section records with type == text (1): docs/object.md, 64-byte records from offset 120
+}
+```
+
+### 14.3 What the tier does not do
+
+- **The budget is a set of bounds, not a proof.** The no-growth claim rests on `body_cost` being an
+  upper bound on a cloned instruction's expansion and on six instructions being a lower bound on a
+  frame. A backend change that makes an IR instruction expand further than its charge, or a prologue
+  shorter than six instructions, would invalidate it; the constants live in `src/ir/inline.cpp` for
+  that reason.
+- **The thresholds are untuned.** The single-call-site body cap, the call-site count cap and the
+  frame floor were chosen conservatively. No attempt was made to find the smallest text they allow,
+  and the measured corpus does not exercise the multi-site budget at all — the two new fixtures do.
+  The budget also prices instructions only, not frame growth; that is why the tier is off on the two
+  targets whose addressing widens with the frame.
+- **The two peepholes do not run at `-O2`.** They remove bytes there too, but that changes `-O2`'s
+  emitted text, which D-057 keeps frozen until the change is measured on its own.
+- **No size policy for KR216 or KR232.** Their pipelines already forward some frame traffic at every
+  level, and the IR inliner is not size-safe there: a larger caller frame widens an address encoding,
+  and the fixture sweep measures growth on two files per target. `-Os` runs `-O2`'s pipeline on those
+  targets until a frame-size-aware budget exists.
+- **It is not a size-optimising allocator.** Register-pressure-aware inlining, spill minimisation
+  and byte-oriented encoding selection are the R1/machine-IR work of §7, not this tier.

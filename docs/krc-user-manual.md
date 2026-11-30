@@ -711,7 +711,7 @@ krc image [options] objects... -o image
 | `-O0` | No optimiser passes; every value lives in a frame slot |
 | `-O1`, `-O` | Run the optimiser passes documented in [optimize.md](optimize.md); the default |
 | `-O2` | Run the text pipeline to a second fixed point |
-| `-Os` | The aggressive size-oriented path; the second pass is kept only when smaller |
+| `-Os` | The size tier: the `-O2` passes with a no-growth inlining policy and the size-only text peepholes; its text is never larger than `-O2`'s and is smaller on the fixtures in `tests/fixtures/c/os_size.*` |
 | `-S` | Emit target assembly |
 | `-c` | Emit a relocatable object, or a complete image on KR16 |
 | `--emit-object` | With `-c`: write a `.kro` instead of a KR16 image |
