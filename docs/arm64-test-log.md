@@ -361,3 +361,15 @@ All four entries were taken from `../kr232/scripts/check-arm64.ps1` runs by the 
 - Skipped: kr16 2
 - Unverified: Windows and x64 rows; the family gate's Windows row count (this run is the ARM64 host only)
 - Next: nothing pending
+
+## 2026-11-30T11:04:46-08:00 — master @ 3b98647
+
+- Host: BitWhiz (Raspberry Pi 5 Model B Rev 1.1, Debian GNU/Linux 13 (trixie), aarch64)
+- Range: 9e89451..3b98647, 1 commit
+- Docs-only: yes
+- Configure/Build: linux-clang-debug — ok (part of the check-arm64 sequence; not separately timed)
+- Test: linux-clang-debug — compiler 1167/1167; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift PASS
+- Unit: `krc_tests` 6107 assertions, 0 failed
+- Skipped: kr16 2
+- Unverified: Windows and x64 rows; the family gate's Windows row count (this run is the ARM64 host only)
+- Next: nothing pending

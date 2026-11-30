@@ -494,6 +494,21 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T10:57:00-08:00 — clean-snapshot gate (Windows, Linux and ARM64), priority 9
+Revision: 3b98647 (the gated tree; the two batches it covers are 9e89451 plus this docs commit)
+
+windows-msvc-debug    PASS 1168/1168   (build directory deleted first)
+windows-msvc-release  PASS 1168/1168   (build directory deleted first)
+linux-gcc-debug       PASS 847/847     (all four mirror build directories deleted first)
+linux-gcc-release     PASS krc_tests 445/445
+linux-clang-debug     PASS 847/847
+linux-sanitize        PASS 847/847
+ARM64 (BitWhiz)       PASS 1167/1167, krc_tests 6,107 assertions, kr232 19/19, kr16 66 (2 by-design skips), krdbg gate and fixture drift   (all remote build directories deleted first)
+not verified: the family gate was not re-run during the clean snapshot (it had passed 20/20 on 9e89451 immediately before); the documented host-dependent cases remain (external unmapped header roots, dynamic function-pointer noexcept targets, clean-snapshot coverage of fixtures added after this record)
+
+This is the milestone clean gate: every configuration above was configured and built from an empty build tree in this run, not incrementally. The Windows presets were deleted and rebuilt, the WSL mirror build directories were deleted and rebuilt by `scripts/gate-linux.sh`, and the BitWhiz build directories for all six repositories were removed over SSH before `check-arm64.ps1` pulled and rebuilt. No stale-object masking was observed: counts match the incremental gate exactly (1168 Windows, 847 per Linux debug preset, 445 unit cases, 1167 ARM64). The ARM64 run also re-verified the automatic tester-log entry added in priority 12. This record was preceded by the triage showing that the gate-infra report of a clean-HEAD release failure was a sandbox artifact (guest filesystem root outside the workspace), not a compiler defect.
+
+
 2026-11-30T09:50:00-08:00 — noexcept/assignment/goto/member-init gate plus gate-infrastructure batch (Windows + Linux), family gate and ARM64
 Revision: 9e89451 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
 
