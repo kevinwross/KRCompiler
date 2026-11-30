@@ -289,6 +289,15 @@ whose parameter copy constructor throws before the handler body runs enters a
 compiler-generated pad that ends the old catch and calls
 `__krc_eh_terminate`, which exits with status 134.
 
+Minimal implicit `noexcept` ([ADR 0068](decisions/0068-implicit-noexcept.md)): a
+destructor and a copy or move constructor are non-throwing unless declared
+`noexcept(false)`, so a direct call to one unwinds into a per-function pad that
+calls `__krc_eh_terminate` and exits 134. That pad is an ordinary landing-pad
+region, so a function whose only exception-relevant call is such a destructor
+carries the descriptor and the EH scratch slot described above. A destructor
+that throws while the stack is unwinding terminates whatever it declared; an
+indirect call (a function pointer or a virtual destructor slot) is not routed.
+
 **Unwinder and runtime split.** `targets/kr232/runtime/eh.s` provides
 `__cxa_throw`, `_Unwind_Resume`, `__krc_eh_lookup(pc)` and the walk:
 
@@ -323,6 +332,12 @@ one, so a program that never throws links `libc_full` alone and carries no
 unwinder, while a program that links `eh.s` gets the real unwinder.
 `__cxa_throw` exists only in `eh.s`, so a throwing program that omits it fails at
 link with `undefined symbol '__cxa_throw'`.
+
+A destructor or copy constructor call is an invoke into a terminate pad even in
+a program that never throws (ADR 0068), so `__krc_eh_terminate` can be named
+without the exception runtime. `fileio_full.s` defines it weakly, exiting with
+the uncaught-exception status 134, and `libc_full.c`'s strong definition replaces
+it in a program that links the exception library.
 
 ## Floating point
 

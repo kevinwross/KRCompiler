@@ -659,8 +659,10 @@ exposed and fixed, except where noted.
    copies still use the raw ABI copy at the call site, so nested user copy
    constructors do not run for `f(x)` when `f` takes the record by value (changing
    both ends would run a constructor twice or change the calling contract);
-   `noexcept` is not modelled generally; and a destructor that throws during
-   unwinding still unwinds.
+   `noexcept` is not modelled generally — [ADR 0068](0068-implicit-noexcept.md)
+   now models the implicit destructor and copy/move-constructor rule and its
+   terminate, and nothing else — and a destructor that throws during unwinding
+   no longer unwinds: ADR 0068 terminates it.
 
 2. **Cross-TU catch needed a linker fix.** The gate's cross-translation-unit row
    first exited 134: each TU emitted its own weak `_ZTICrossError`, and the
@@ -702,9 +704,10 @@ exposed and fixed, except where noted.
    handler interleaves its cleanups with `__cxa_end_catch` at each active
    handler mark, innermost first. `exception_cleanup.cpp` and
    `kr232_catch_forms.cpp` pin all four paths (normal, new throw, rethrow,
-   return) with destructor-order digits. Still uncorrected: `goto` out of a
-   handler runs no cleanups (pre-existing), and a throwing copy constructor at
-   handler entry leaves the old catch unended (the `noexcept` limitation above).
+   return) with destructor-order digits. A `goto` out of a handler now runs the
+   handler's cleanups and ends its catch through the same exit machinery a
+   `return` uses (ADR 0027 errata), and a throwing copy constructor at handler
+   entry still leaves the old catch to its `catch.copy.pad`.
 
 5. **A cleanup-chain liveness defect was exposed and fixed.** When a handler
    body owned a destructible object and left by throw or rethrow, the enclosing
@@ -722,16 +725,17 @@ exposed and fixed, except where noted.
    above (`-O0` is unchanged). A row asserts exactly one trailing newline and
    that all four levels agree.
 
-7. **A cleanup-pad base defect outside handlers is reported, not fixed.** The
+7. **A cleanup-pad base defect outside handlers was reported, then fixed.** The
    handler-exit work found a pre-existing ADR 0027 defect: `note_scope_cleanup`
-   starts a pad's snapshot at zero when its enclosing pad is a catch pad, and a
-   try body's pad is not itself in `cleanup_pads_`. An object declared outside a
-   `try` can therefore be destroyed before the handler runs and again at scope
-   exit, and a by-value catch parameter can be destroyed by a nested try body's
-   pad while the handler is still using it. It reproduces on the pre-M6 compiler
-   and is outside this ADR's design; the fix belongs in the ADR 0027 cleanup
-   chain (record the try body's cleanup mark as coverage for its catch pad).
-   Recorded in ADR 0027's errata.
+   started a pad's snapshot at zero when its enclosing pad was a catch pad, and a
+   try body's pad was not itself in `cleanup_pads_`. An object declared outside a
+   `try` could therefore be destroyed before the handler ran and again at scope
+   exit, and a by-value catch parameter could be destroyed by a nested try body's
+   pad while the handler was still using it. It reproduced on the pre-M6
+   compiler. The fix belongs to the ADR 0027 cleanup chain and is recorded in
+   that ADR's errata: the try body's cleanup mark is recorded as coverage for its
+   catch pad, so a body pad starts where the enclosing chain ends. Executed
+   fixture `exception_cleanup_base.cpp` covers both reproducers.
 
 8. **The by-value aggregate argument limit is closed by ADR 0066.** Item 1's
    remaining edge — a by-value aggregate *argument* copying with the raw ABI copy

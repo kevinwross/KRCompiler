@@ -675,6 +675,15 @@ Exceptions use the C++ ABI runtime — `libkrcrt.kro` on KR32, `libc.c` on KR216
 exactly as the C link line does; on KR232 a program that never throws needs no
 `eh.s`.
 
+A destructor and a copy or move constructor are non-throwing unless declared
+`noexcept(false)`, as the language requires. An exception that escapes one of
+them terminates the program with the uncaught-exception status 134 instead of
+propagating to an enclosing handler: that covers a destructor that throws while
+the stack is already unwinding, and a by-value parameter's copy constructor
+([ADR 0068](decisions/0068-implicit-noexcept.md)). Only that implicit rule is
+modelled — `noexcept` on other functions, and a destructor or copy constructor
+reached through a vtable or a function pointer, are not part of it.
+
 ## 11. Command reference
 
 ### `krc`

@@ -83,7 +83,9 @@ them**; the fall-through path still reaches the scope's exit and runs its own.
   clean.
 - A destructor that itself throws is not terminated as the standard requires;
   the call is protected by the enclosing pad and unwinds there. This is a
-  documented deviation rather than a silent one.
+  documented deviation rather than a silent one. Superseded by
+  [ADR 0068](0068-implicit-noexcept.md): the call now unwinds into a
+  `noexcept.pad` that terminates with exit 134.
 - The descriptor format is unchanged, so ADR 0026's encoding stays frozen.
 
 ## Alternatives considered
@@ -100,11 +102,44 @@ them**; the fall-through path still reaches the scope's exit and runs its own.
 ## Errata (2026-11-29)
 
 The handler-exit work for ADR 0065 found a pre-existing base defect in this
-chain. `note_scope_cleanup` starts a pad's snapshot at zero when its enclosing
-pad is a catch pad, because a try body's pad chains to its catch pad and the
-catch pad is not in `cleanup_pads_`. An object declared outside a `try` can
-therefore be destroyed before the handler runs and again at scope exit, and a
-by-value catch parameter can be destroyed by a nested try body's pad while the
-handler still uses it. It reproduces on the pre-M6 compiler and is not fixed
-here; the fix is to record the try body's cleanup mark as coverage for its catch
-pad, the same mechanism the new handler-exit pad uses.
+chain: `note_scope_cleanup` started a pad's snapshot at zero whenever its
+enclosing pad was in neither `cleanup_pads_` nor `catch_exit_pads_`. A `try`
+body's pad chains to its catch pad, and the catch pad is in neither list, so a
+body pad repeated the destructors of the enclosing chain. An object declared
+outside a `try` was destroyed before the handler ran and again at scope exit,
+and a by-value catch parameter was destroyed by a nested try body's pad while
+the handler was still using it. It reproduces on the pre-fix compiler.
+
+Fixed by recording, for each catch pad, the cleanup mark at which its `try` was
+entered (`catch_pad_coverages_`), the same coverage mechanism
+`CatchExitPad::covered` uses for a handler's exit pad. A body pad now starts its
+snapshot at that mark and destroys only what the body constructed, and a call
+that unwinds with no body object of its own targets the catch pad directly
+instead of an empty pad in between. Executed fixture `exception_cleanup_base.cpp`
+returns 42 on KR32 and KR232 only when the handler observes its enclosing object
+alive and a by-value handler parameter survives a nested try; `test_irgen.cpp`
+pins that neither the enclosing object nor the handler's copy appears in a body
+pad's cleanups.
+
+The same exit machinery now serves `goto`, which previously rejected any jump
+across a live cleanup scope ("goto across an active object scope is not
+supported"). A `goto` that leaves a scope destroys the objects it leaves and
+ends the catch handlers it leaves, in the same reverse order and interleaving a
+`return` uses (`emit_exit_cleanups`): a jump to a backward label knows the
+label's cleanup mark, and a forward jump branches through a block filled in when
+the label is emitted, because the target's state is only known then. An object
+still in scope at the backward target is not destroyed, and jumping to a label
+before a declaration destroys that object before re-entry — the behaviour
+GCC and Clang emit. `goto_cleanup.cpp` returns 42 on KR32 and KR232 only when a
+block's destructor, a handler's destructor plus `__cxa_end_catch`, the live
+object across a backward jump, and the destroyed-and-reconstructed object all
+behave; `test_irgen.cpp` pins the destructor and end-catch on the label's
+incoming path and that a backward jump destroys nothing.
+
+Lowering a forward jump filled in at the label exposed a verifier limitation: a
+pre-created block that no path reaches (a `catch.end` whose try body always
+throws) still branches forward, and treating that block as a real predecessor
+made the label lose the entry block's dominance and reject a use it dominates.
+Dominance now ignores predecessors that are not reachable from the entry
+(`src/ir/ir.cpp`); an unreachable path cannot execute, so it cannot constrain a
+reachable block.
