@@ -36,16 +36,48 @@ struct LineDirective {
     std::string file_name;
 };
 
-// Rewrites `path` to the portable form a debug record carries (ADR 0020): when
-// `root` is non-empty, both are absolute, and `path` is lexically under `root`,
-// the result is the `/`-separated path relative to `root`; every other path --
-// relative already, outside the root, or matched only as a string prefix rather
-// than a path component -- is returned unchanged.
+// One lexical mapping of an absolute host directory onto a portable recorded
+// prefix (ADR 0020). `from` names an absolute directory the recorded paths are
+// under; `to` is the `/`-separated prefix a record carries instead of it. The
+// sysroot/header mapping is one of these: a build maps its staged or installed
+// sysroot onto the stable token `sysroot`, so a header under it records
+// `sysroot/include/stdarg.h` on every host.
+//
+// Entries are tried in the order they were given and the first match wins, so a
+// build that maps a nested root passes it before an enclosing one.
+struct RecordedPathMap {
+    std::string from;
+    std::string to;
+
+    friend bool operator==(const RecordedPathMap&, const RecordedPathMap&) = default;
+};
+
+// Checks that a map can produce a portable record: `from` must be absolute and
+// `to` a non-empty relative prefix whose components are neither `.` nor `..`
+// (a token such as `sysroot`, or a relative path such as `external/libc`).
+// Returns false and fills `error` naming the offending field otherwise.
+[[nodiscard]] bool validate_recorded_path_map(const RecordedPathMap& map,
+                                              std::string& error);
+
+// Rewrites `path` to the portable form a debug record carries (ADR 0020):
+//
+// 1. the first entry of `maps` whose absolute `from` lexically contains `path`
+//    maps it to `to` joined with the remainder;
+// 2. otherwise, when `root` is non-empty, both are absolute, and `path` is
+//    lexically under `root`, the result is the `/`-separated path relative to
+//    `root`;
+// 3. otherwise the result is `path` unchanged.
 //
 // The mapping is lexical only. It never touches the filesystem, the working
 // directory, the environment or the case of a component, so two hosts that pass
 // their own roots get the same relative path for the same source, and a path
-// with no root returns exactly the input bytes.
+// with no root or map returns exactly the input bytes. A relative path is never
+// rewritten, which is what makes the compile-time and link-time stages compose.
+[[nodiscard]] std::string rewrite_recorded_path(std::string_view root,
+                                                std::span<const RecordedPathMap> maps,
+                                                std::string_view path);
+
+// The same rewrite with no root maps: `maps` is empty.
 [[nodiscard]] std::string rewrite_recorded_path(std::string_view root,
                                                 std::string_view path);
 
@@ -95,9 +127,13 @@ public:
     // `recorded_file_name` equal to `file_name`. Set it before the first buffer
     // is added; the compiler sets it from `Options::source_root`.
     void set_recorded_source_root(std::string root);
+    // The external roots rewritten to stable tokens before the source root is
+    // applied, in match order (ADR 0020's sysroot/header mapping). Set it before
+    // the first buffer is added; the compiler sets it from `Options::root_maps`.
+    void set_recorded_path_maps(std::vector<RecordedPathMap> maps);
     // The path a debug record carries for `location`: `file_name(location)`
-    // mapped through `rewrite_recorded_path` with the recorded root. Diagnostics
-    // and `__FILE__` keep the physical path, which is what the user typed.
+    // mapped through the recorded maps and root. Diagnostics and `__FILE__` keep
+    // the physical path, which is what the user typed.
     [[nodiscard]] std::string recorded_file_name(SourceLocation location) const;
 
     void add_line_directive(std::uint32_t file_id, std::uint32_t offset,
@@ -117,6 +153,7 @@ private:
     std::vector<SourceFile> files_;
     std::vector<std::uint32_t> include_stack_;
     std::string recorded_source_root_;
+    std::vector<RecordedPathMap> recorded_path_maps_;
 };
 
 }  // namespace krc::frontend

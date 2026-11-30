@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -30,33 +31,113 @@ std::vector<std::string> components(const std::filesystem::path& path) {
 
 }  // namespace
 
-std::string rewrite_recorded_path(std::string_view root, std::string_view path) {
-    if (root.empty() || path.empty()) {
-        return std::string(path);
+namespace {
+
+// The components `lexically_normal` leaves for a path, after `..`/`.` removal.
+// Shared by the root and the map comparisons, so both answer on the same
+// normalised spelling and neither depends on where a path string came from.
+std::string join_components(const std::vector<std::string>& parts) {
+    std::string joined;
+    for (const auto& part : parts) {
+        if (!joined.empty()) {
+            joined.push_back('/');
+        }
+        joined += part;
     }
-    const std::filesystem::path root_path(root);
-    const std::filesystem::path recorded(path);
-    // An already-relative path is portable as it stands, and an absolute path is
-    // the only kind a host root can name. Everything else is copied unchanged.
-    if (!root_path.is_absolute() || !recorded.is_absolute()) {
-        return std::string(path);
+    return joined;
+}
+
+// The portable spelling of `path` under `root`: the components after the root's,
+// joined with `/`. Returns nullopt unless both are absolute and `path` is
+// strictly inside `root` at a component boundary.
+std::optional<std::string> relative_under(const std::filesystem::path& root,
+                                          const std::filesystem::path& path) {
+    if (!root.is_absolute() || !path.is_absolute()) {
+        return std::nullopt;
     }
-    const auto root_components = components(root_path);
-    const auto path_components = components(recorded);
+    const auto root_components = components(root);
+    const auto path_components = components(path);
     if (path_components.size() <= root_components.size() ||
         !std::equal(root_components.begin(), root_components.end(),
                     path_components.begin())) {
+        return std::nullopt;
+    }
+    return join_components(std::vector<std::string>(
+        path_components.begin() + static_cast<std::ptrdiff_t>(root_components.size()),
+        path_components.end()));
+}
+
+}  // namespace
+
+bool validate_recorded_path_map(const RecordedPathMap& map, std::string& error) {
+    if (!std::filesystem::path(map.from).is_absolute()) {
+        error = "root-map source '" + map.from + "' must be an absolute path";
+        return false;
+    }
+    if (map.to.empty()) {
+        error = "root-map token for '" + map.from + "' must not be empty";
+        return false;
+    }
+    const std::filesystem::path token(map.to);
+    if (token.is_absolute() || token.has_root_name()) {
+        error = "root-map token '" + map.to + "' must be relative";
+        return false;
+    }
+    const auto parts = components(token);
+    if (parts.empty()) {
+        error = "root-map token for '" + map.from + "' must not be empty";
+        return false;
+    }
+    for (const auto& part : parts) {
+        if (part == "." || part == "..") {
+            error = "root-map token '" + map.to +
+                    "' must not contain '.' or '..' components";
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string rewrite_recorded_path(std::string_view root, std::string_view path) {
+    return rewrite_recorded_path(root, std::span<const RecordedPathMap>{}, path);
+}
+
+std::string rewrite_recorded_path(std::string_view root,
+                                  std::span<const RecordedPathMap> maps,
+                                  std::string_view path) {
+    if (path.empty()) {
         return std::string(path);
     }
-    std::string relative;
-    for (std::size_t index = root_components.size(); index < path_components.size();
-         ++index) {
-        if (!relative.empty()) {
-            relative.push_back('/');
-        }
-        relative += path_components[index];
+    const std::filesystem::path recorded(path);
+    // An already-relative path is portable as it stands, and an absolute path is
+    // the only kind a host root or map can name. Everything else is copied
+    // unchanged.
+    if (!recorded.is_absolute()) {
+        return std::string(path);
     }
-    return relative;
+    // Root maps first: the sysroot or another external header root is mapped to
+    // its stable token before the source root gets a chance to make it relative
+    // to something host-specific (a staged sysroot lives under the build tree,
+    // which is usually under the source root).
+    for (const auto& map : maps) {
+        if (map.to.empty()) {
+            continue;
+        }
+        const auto remainder = relative_under(std::filesystem::path(map.from), recorded);
+        if (!remainder) {
+            continue;
+        }
+        return join_components(components(std::filesystem::path(map.to))) + "/" +
+               *remainder;
+    }
+    if (root.empty()) {
+        return std::string(path);
+    }
+    const auto remainder = relative_under(std::filesystem::path(root), recorded);
+    if (!remainder) {
+        return std::string(path);
+    }
+    return *remainder;
 }
 
 SourceFile::SourceFile(std::uint32_t id, std::string name, std::string text)
@@ -222,8 +303,13 @@ void SourceManager::set_recorded_source_root(std::string root) {
     recorded_source_root_ = std::move(root);
 }
 
+void SourceManager::set_recorded_path_maps(std::vector<RecordedPathMap> maps) {
+    recorded_path_maps_ = std::move(maps);
+}
+
 std::string SourceManager::recorded_file_name(SourceLocation location) const {
-    return rewrite_recorded_path(recorded_source_root_, file_name(location));
+    return rewrite_recorded_path(recorded_source_root_, recorded_path_maps_,
+                                 file_name(location));
 }
 
 void SourceManager::push_include(std::uint32_t file_id) {

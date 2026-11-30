@@ -182,6 +182,59 @@ TEST_CASE("A root-remapped build is byte-identical for two host roots") {
     CHECK(long_build.image == short_build.image);
 }
 
+TEST_CASE("A sysroot-mapped build is byte-identical for two host roots") {
+    // The sysroot/header half of ADR 0020: a translation unit whose recorded name
+    // is under an external root records the stable token instead of the root, so
+    // two hosts that install the same sysroot in different absolute places
+    // produce identical objects and images. The source text comes from memory, so
+    // the test pins the mapping without depending on a staged sysroot.
+    const std::string text = "int main() { return 0; }";
+    const auto host_one = std::filesystem::current_path() / "host-one" / "stage";
+    const auto host_two = std::filesystem::current_path() / "host-two" / "deep" / "stage";
+    const auto compile_at = [&text](const std::filesystem::path& host) {
+        krc::toolchain::Options options;
+        options.root_maps = {krc::frontend::RecordedPathMap{host.string(), "sysroot"}};
+        const krc::toolchain::Source unit{
+            (host / "sysroot" / "include" / "prog.c").string(), text};
+        const auto compiled = krc::toolchain::compile(unit, options);
+        CHECK_MESSAGE(compiled.ok, compiled.error);
+        const auto assembled =
+            krc::toolchain::assemble(compiled.assembly, compiled.debug_info, options);
+        CHECK_MESSAGE(assembled.ok, assembled.error);
+        return assembled.object;
+    };
+    const auto one_object = compile_at(host_one);
+    const auto two_object = compile_at(host_two);
+    CHECK_FALSE(one_object.empty());
+    CHECK(one_object == two_object);
+
+    const auto build_at = [&text](const std::filesystem::path& host) {
+        krc::toolchain::Options options;
+        options.root_maps = {krc::frontend::RecordedPathMap{host.string(), "sysroot"}};
+        return krc::toolchain::build(
+            std::vector<krc::toolchain::Source>{
+                krc::toolchain::Source{
+                    (host / "sysroot" / "include" / "prog.c").string(), text}},
+            options);
+    };
+    const auto one_build = build_at(host_one);
+    const auto two_build = build_at(host_two);
+    REQUIRE_MESSAGE(one_build.ok, one_build.error);
+    REQUIRE_MESSAGE(two_build.ok, two_build.error);
+    CHECK(one_build.image == two_build.image);
+}
+
+TEST_CASE("A malformed root map is refused before a record is written") {
+    krc::toolchain::Options options;
+    options.root_maps = {krc::frontend::RecordedPathMap{"relative/dir", "sysroot"}};
+    const auto result = krc::toolchain::compile(source("prog.c", "int main() { return 0; }"),
+                                                options);
+    CHECK_FALSE(result.ok);
+    REQUIRE_FALSE(result.diagnostics.empty());
+    CHECK(result.diagnostics.front().message.find("must be an absolute path") !=
+          std::string::npos);
+}
+
 TEST_CASE("A build from strings leaves the working directory empty") {
     EmptyWorkingDirectory directory;
     REQUIRE_MESSAGE(directory.ok(), directory.message());

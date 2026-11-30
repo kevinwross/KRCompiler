@@ -766,10 +766,18 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
 }
 
 bool attach_kdbg(LinkedImage& image, std::string& error) {
-    return attach_kdbg(image, std::string{}, error);
+    return attach_kdbg(image, std::string{}, std::span<const frontend::RecordedPathMap>{},
+                       error);
 }
 
 bool attach_kdbg(LinkedImage& image, const std::string& source_root,
+                 std::string& error) {
+    return attach_kdbg(image, source_root, std::span<const frontend::RecordedPathMap>{},
+                       error);
+}
+
+bool attach_kdbg(LinkedImage& image, const std::string& source_root,
+                 std::span<const frontend::RecordedPathMap> path_maps,
                  std::string& error) {
     static_cast<void>(error);
     const auto debug_section =
@@ -841,20 +849,35 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
         if (tag == "S") {
             debug::KdbgSource source;
             stream >> source.id >> source.path;
-            // Only an absolute path can be "under" the root, and a path that is
-            // already relative is portable as it stands. Skipping it is what lets
-            // this link-time rewrite compose with the compile-time one (ADR 0020):
-            // the compiler has already made the path relative, so this pass sees
-            // it as done and does not rewrite it against the working directory.
-            if (!source_root.empty() && std::filesystem::path(source.path).is_absolute()) {
-                const std::filesystem::path path(source.path);
-                const std::filesystem::path root(source_root);
-                std::error_code ec;
-                const auto relative = std::filesystem::relative(path, root, ec);
-                const auto relative_text = relative.generic_string();
-                if (!ec && !relative.empty() &&
-                    relative_text.rfind("../", 0) != 0) {
-                    source.path = relative_text;
+            // Only an absolute path can be "under" a root or a map, and a path
+            // that is already relative is portable as it stands. Skipping it is
+            // what lets this link-time rewrite compose with the compile-time one
+            // (ADR 0020): the compiler has already made the path relative, so this
+            // pass sees it as done and does not rewrite it against the working
+            // directory.
+            if (!source.path.empty() &&
+                std::filesystem::path(source.path).is_absolute()) {
+                // The sysroot/header maps come first: an external root mapped to
+                // a token is portable whatever enclosing root the build tree
+                // lives under. A record no map matches falls through to the
+                // historical root rewrite below, whose relative-root tolerance
+                // this stage keeps.
+                const auto mapped_path = frontend::rewrite_recorded_path(
+                    std::string{}, path_maps, source.path);
+                const bool mapped = mapped_path != source.path;
+                if (mapped) {
+                    source.path = mapped_path;
+                }
+                if (!mapped && !source_root.empty()) {
+                    const std::filesystem::path path(source.path);
+                    const std::filesystem::path root(source_root);
+                    std::error_code ec;
+                    const auto relative = std::filesystem::relative(path, root, ec);
+                    const auto relative_text = relative.generic_string();
+                    if (!ec && !relative.empty() &&
+                        relative_text.rfind("../", 0) != 0) {
+                        source.path = relative_text;
+                    }
                 }
             }
             kdbg.sources.push_back(std::move(source));

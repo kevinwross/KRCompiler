@@ -59,6 +59,11 @@ target_compile_definitions(krc_tests PRIVATE KRC_SOURCE_DIR="${CMAKE_SOURCE_DIR}
 target_compile_features(krc_tests PRIVATE cxx_std_20)
 krc_apply_warnings(krc_tests)
 
+# Recorded-path options the cross-host gate rows pass to the build's link recipe
+# (ADR 0020). They mirror the ones the staged-runtime targets use, so a row can
+# prove the same image bytes the build ships are host-independent.
+set(KRC_TEST_REMAP_ARGS ${KRC_BUILD_PATH_REMAP_ARGS})
+
 # The VM file-service tests need a writable host directory. The default is a
 # dedicated directory under the test output; a sandboxed runner can point this
 # at a writable location instead of weakening the test.
@@ -1862,7 +1867,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/std_array.cpp
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_array_linked.kr32
@@ -7915,6 +7920,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
                 -DCRT0=${KRC_STAGE_RUNTIME}/crt0.s
                 -DROOT=${CMAKE_SOURCE_DIR}
+                "-DREMAP_ARGS=${KRC_TEST_REMAP_ARGS}"
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_paths.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDebugPaths.cmake)
 
@@ -7969,6 +7975,88 @@ add_test(NAME krc_cxx_value_parameter_deduced
         COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:krc>"
                 "-DARGS=-c;--target=kr32;--source-root=${KRC_TEST_OUTPUT_DIR};${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c;-o;${KRC_TEST_OUTPUT_DIR}/remap_foreign.kro"
                 "-DEXPECT=does not contain input"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
+
+    # ADR 0020's sysroot/header mapping and the cross-host build gate it enables.
+    # Two simulated host checkouts at different absolute roots and depths, each
+    # with its own staged-sysroot copy, must produce the same object; the fixture
+    # includes sysroot headers, so a per-host sysroot path would show up as
+    # different bytes. KR232 is included because its assembler hashes the whole
+    # assembly text -- the `.debug_line` directives carry the paths -- while KR32
+    # records them in the bridge.
+    foreach(sysroot_target kr32 kr232)
+        add_test(NAME krc_sysroot_remap_header_object_${sysroot_target}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_header_${sysroot_target}
+                    -DMODE=header-object
+                    -DKRC_TARGET=${sysroot_target}
+                    -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                    -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
+                    -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+    endforeach()
+
+    # Both spellings of the map option -- `--root-map=FROM=TO` and the
+    # two-argument form -- parse to the same object.
+    add_test(NAME krc_sysroot_remap_option_forms
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_forms
+                -DMODE=option-forms
+                -DKRC_TARGET=kr32
+                -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
+                -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+
+    # The staged runtime object is a shipped artifact: the same runtime source,
+    # compiled as the build compiles it under two host-like setups, must be one
+    # object.
+    add_test(NAME krc_sysroot_remap_runtime_object
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_runtime
+                -DMODE=runtime-object
+                -DKRC_TARGET=kr32
+                -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
+                -DRUNTIME_SOURCE=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/libc.c
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+
+    # The linked image half: each setup compiles the same fixture with its own
+    # absolute root (so the plain objects differ on purpose) and links with the
+    # link-time `--source-root`/`--root-map`; the images must be identical.
+    add_test(NAME krc_sysroot_remap_image
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_image
+                -DMODE=image
+                -DKRC_TARGET=kr32
+                -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
+                -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DCRT0=${KRC_STAGE_RUNTIME}/crt0.s
+                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DEH=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/eh.s
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+
+    # The option refuses nonsense: a token that is not a portable relative prefix,
+    # and an absolute input no map covers.
+    add_test(NAME krc_sysroot_remap_invalid_token
+        COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:krc>"
+                "-DARGS=-c;--target=kr32;--root-map=${KRC_TEST_OUTPUT_DIR}=../escape;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c;-o;${KRC_TEST_OUTPUT_DIR}/remap_escape.kro"
+                "-DEXPECT=must not contain '.' or '..'"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
+    add_test(NAME krc_sysroot_remap_foreign_input
+        COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:krc>"
+                "-DARGS=-c;--target=kr32;--root-map=${KRC_TEST_OUTPUT_DIR}=sysroot;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c;-o;${KRC_TEST_OUTPUT_DIR}/remap_unmapped.kro"
+                "-DEXPECT=no --root-map contains input"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
 
     krc_add_cli_determinism_test(krc)
@@ -9304,6 +9392,11 @@ set_tests_properties(
     krc_build_root_remap_kr232_object
     krc_build_root_remap_image
     krc_build_root_remap_relative
+    krc_sysroot_remap_header_object_kr32
+    krc_sysroot_remap_header_object_kr232
+    krc_sysroot_remap_option_forms
+    krc_sysroot_remap_runtime_object
+    krc_sysroot_remap_image
     PROPERTIES RUN_SERIAL TRUE)
 
 # Aggregate returns on KR16 (ADR 0048). The destination travels as a hidden stack argument

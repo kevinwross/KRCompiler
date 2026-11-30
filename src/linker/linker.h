@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "krc/frontend/source_manager.h"
 #include "linker/kro_object.h"
 
 namespace krc::linker {
@@ -72,5 +73,13 @@ struct LinkedImage {
 [[nodiscard]] bool attach_kdbg(LinkedImage& image,
                                const std::string& source_root,
                                std::string& error);
+
+// The same, with the sysroot/header maps applied first (ADR 0020). A map entry
+// is lexical and absolute, and a record already made portable -- by an earlier
+// stage or by a map -- is left alone, so the compile-time and link-time rewrites
+// compose. Entries are tried in order; the first match wins.
+[[nodiscard]] bool attach_kdbg(
+    LinkedImage& image, const std::string& source_root,
+    std::span<const frontend::RecordedPathMap> path_maps, std::string& error);
 
 }  // namespace krc::linker

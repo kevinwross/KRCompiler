@@ -18,8 +18,17 @@ set(libc_level_args ${level_args})
 if(DEFINED LIBC_LEVEL AND NOT LIBC_LEVEL STREQUAL "")
     set(libc_level_args "${LIBC_LEVEL}")
 endif()
+# Optional: REMAP_ARGS is a list of recorded-path options (ADR 0020) --
+# `--source-root=...` and repeatable `--root-map=FROM=TO` -- applied to every
+# `krc` invocation and to the `krld` link. With it the image records portable
+# paths and is byte-identical across hosts that build the same sources under
+# different absolute roots. Empty leaves the historical command line unchanged.
+set(remap_args)
+if(DEFINED REMAP_ARGS AND NOT REMAP_ARGS STREQUAL "")
+    set(remap_args ${REMAP_ARGS})
+endif()
 file(REMOVE "${object}" "${OUTPUT}")
-execute_process(COMMAND "${KRC}" -c ${level_args} "${SOURCE}" -o "${object}"
+execute_process(COMMAND "${KRC}" -c ${level_args} ${remap_args} "${SOURCE}" -o "${object}"
                 RESULT_VARIABLE compile_result)
 if(NOT compile_result EQUAL 0)
     message(FATAL_ERROR "krc -c failed with ${compile_result}")
@@ -31,7 +40,7 @@ if(DEFINED EXTRA_SOURCES AND NOT EXTRA_SOURCES STREQUAL "")
     foreach(extra_source IN LISTS EXTRA_SOURCES)
         set(extra_object "${OUTPUT}.${extra_index}.kro")
         file(REMOVE "${extra_object}")
-        execute_process(COMMAND "${KRC}" -c ${level_args} "${extra_source}"
+        execute_process(COMMAND "${KRC}" -c ${level_args} ${remap_args} "${extra_source}"
                                 -o "${extra_object}"
                         RESULT_VARIABLE extra_result)
         if(NOT extra_result EQUAL 0)
@@ -48,7 +57,8 @@ if(DEFINED LIBC AND NOT LIBC STREQUAL "")
     else()
         set(libc_object "${OUTPUT}.libc.kro")
         file(REMOVE "${libc_object}")
-        execute_process(COMMAND "${KRC}" -c ${libc_level_args} "${LIBC}" -o "${libc_object}"
+        execute_process(COMMAND "${KRC}" -c ${libc_level_args} ${remap_args} "${LIBC}"
+                                -o "${libc_object}"
                         RESULT_VARIABLE libc_result)
         if(NOT libc_result EQUAL 0)
             message(FATAL_ERROR "krc -c runtime libc failed with ${libc_result}")
@@ -72,7 +82,7 @@ if(EXISTS "${root}/targets/kr32/runtime/eh.s")
 endif()
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 execute_process(COMMAND "${KRLD}" ${program_objects} ${extra_objects} "${RUNTIME}"
-                        "--source-root=${root}" -o "${OUTPUT}"
+                        "--source-root=${root}" ${remap_args} -o "${OUTPUT}"
                 RESULT_VARIABLE link_result)
 if(NOT link_result EQUAL 0)
     message(FATAL_ERROR "krld failed with ${link_result}")

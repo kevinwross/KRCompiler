@@ -66,6 +66,29 @@ option(KRC_BUILD_TESTS "Build the KRCompiler test suite" ON)
 option(KRC_BUILD_TOOLS "Build krc, krld, and the fixture extractor" ON)
 option(KRC_BUILD_TARGET_RUNTIME "Build target runtime objects with krc" ON)
 
+# The cross-host build gate (ADR 0020). A build that names its sources by
+# absolute path records that path in every staged runtime object and in every
+# linked image, so `libkrcrt.kro` and the images differ between a Windows and a
+# Linux checkout of the same revision. This option makes the build pass the
+# recorded-path options to the `krc` invocations that produce those artifacts:
+# repository paths are recorded relative to the source tree, and headers reached
+# through the staged sysroot record the stable token `KRC_SYSROOT_TOKEN` instead
+# of an absolute root. Executable bytes and section layout are unchanged; only the
+# path strings inside `.debug_info`/`.debug_line` and the debug-label hashes that
+# cover them change, so a build with the option off reproduces the historical
+# bytes. ON by default because the staged artifacts are what the build ships and
+# what the gate compares.
+option(KRC_BUILD_PATH_REMAP
+       "Record staged-runtime and linked-image debug paths portably (ADR 0020)" ON)
+set(KRC_SYSROOT_TOKEN "sysroot" CACHE STRING
+    "Recorded prefix for headers reached through the staged sysroot (ADR 0020)")
+set(KRC_BUILD_PATH_REMAP_ARGS)
+if(KRC_BUILD_PATH_REMAP)
+    list(APPEND KRC_BUILD_PATH_REMAP_ARGS
+         "--source-root=${CMAKE_SOURCE_DIR}"
+         "--root-map=${KRC_STAGE_SYSROOT}=${KRC_SYSROOT_TOKEN}")
+endif()
+
 # Executed tests need a KR32 VM. A copy kept in this tree is preferred over the
 # sibling checkout, because sibling agents rebuild and run their own binaries in
 # those directories, so a test that launches one there can be killed mid-run. The
@@ -379,7 +402,7 @@ target_include_directories(krc PRIVATE "${CMAKE_BINARY_DIR}/generated")
         # mismatch on a runtime that is in fact correct.
         add_custom_target(krc_target_runtime_kr32 ALL
             COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME}"
-            COMMAND $<TARGET_FILE:krc> --target=kr32 -c
+            COMMAND $<TARGET_FILE:krc> --target=kr32 -c ${KRC_BUILD_PATH_REMAP_ARGS}
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/libc.c"
                     -o "${KRC_STAGE_RUNTIME}/libkrcrt.kro.new"
             COMMAND ${CMAKE_COMMAND} -E rename
@@ -395,6 +418,7 @@ target_include_directories(krc PRIVATE "${CMAKE_BINARY_DIR}/generated")
         add_custom_target(krc_target_runtime_kr16 ALL
             COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME_KR16}"
             COMMAND $<TARGET_FILE:krc> --target=kr16 -c --emit-object
+                    ${KRC_BUILD_PATH_REMAP_ARGS}
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/libc.c"
                     -o "${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro.new"
             COMMAND ${CMAKE_COMMAND} -E rename
@@ -404,12 +428,14 @@ target_include_directories(krc PRIVATE "${CMAKE_BINARY_DIR}/generated")
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/crt0.s"
                     "${KRC_STAGE_RUNTIME_KR16}/crt0.s"
             COMMAND $<TARGET_FILE:krc> --target=kr16 -c --emit-object
+                    ${KRC_BUILD_PATH_REMAP_ARGS}
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/host.s"
                     -o "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro.new"
             COMMAND ${CMAKE_COMMAND} -E rename
                     "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro.new"
                     "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro"
             COMMAND $<TARGET_FILE:krc> --target=kr16 -c --emit-object
+                    ${KRC_BUILD_PATH_REMAP_ARGS}
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/fileio.c"
                     -o "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro.new"
             COMMAND ${CMAKE_COMMAND} -E rename
@@ -437,6 +463,7 @@ target_include_directories(krc PRIVATE "${CMAKE_BINARY_DIR}/generated")
             list(APPEND _kr232_package_commands
                 COMMAND $<TARGET_FILE:krc> --target=kr232 -c
                         "--sysroot=${KRC_STAGE_SYSROOT}"
+                        ${KRC_BUILD_PATH_REMAP_ARGS}
                         "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/${package}"
                         -o "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro.new"
                 COMMAND ${CMAKE_COMMAND} -E rename

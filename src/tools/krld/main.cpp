@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "krc/frontend/source_manager.h"
 #include "krc/target/target.h"
 #include "krc/toolchain.h"
 #include "krc/version.h"
@@ -39,6 +40,8 @@ void print_usage(std::ostream& out) {
         << "                         plus the CRC of its flat form (kr32 only)\n"
         << "  --layout=FILE          Place sections using NAME ADDRESS lines\n"
         << "  --source-root=DIR      Rewrite absolute debug source paths under DIR\n"
+        << "  --root-map=FROM=TO     Rewrite debug paths under absolute FROM as TO/...\n"
+        << "                         (repeatable; the first match wins)\n"
         << "  --print-size           Print section addresses, sizes, and alignment\n"
         << "  --gc-sections          Drop unreachable .text.<name> sections\n"
         << "\n"
@@ -99,6 +102,7 @@ int main(int argc, char** argv) {
     std::string map_path;
     std::string layout_path;
     std::string source_root;
+    std::vector<krc::frontend::RecordedPathMap> root_maps;
     bool print_size = false;
     // `--flat` writes the image the way a boot loader reads it: no container
     // header, allocated sections at their linked addresses.
@@ -131,6 +135,30 @@ int main(int argc, char** argv) {
         if (argument.starts_with("--source-root=")) {
             source_root =
                 std::string(argument.substr(std::string_view("--source-root=").size()));
+            continue;
+        }
+        if (argument.starts_with("--root-map=")) {
+            const auto operand =
+                argument.substr(std::string_view("--root-map=").size());
+            const auto separator = operand.rfind('=');
+            if (separator == std::string_view::npos || separator == 0 ||
+                separator + 1 >= operand.size()) {
+                std::cerr << "krld: --root-map requires FROM=TO\n";
+                return 1;
+            }
+            krc::frontend::RecordedPathMap map{std::string(operand.substr(0, separator)),
+                                               std::string(operand.substr(separator + 1))};
+            if (map.to.find('=') != std::string::npos) {
+                std::cerr << "krld: --root-map token '" << map.to
+                          << "' must not contain '='\n";
+                return 1;
+            }
+            std::string map_error;
+            if (!krc::frontend::validate_recorded_path_map(map, map_error)) {
+                std::cerr << "krld: " << map_error << '\n';
+                return 1;
+            }
+            root_maps.push_back(std::move(map));
             continue;
         }
         if (argument.starts_with("--target=")) {
@@ -225,6 +253,7 @@ int main(int argc, char** argv) {
     options.entry = entry;
     options.gc_sections = gc_sections;
     options.source_root = source_root;
+    options.root_maps = std::move(root_maps);
     options.symbol_sidecar = !sym_path.empty();
 
     std::vector<toolchain::Object> objects;

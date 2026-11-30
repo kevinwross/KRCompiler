@@ -123,6 +123,13 @@ struct Options {
     // link stage leaves alone, so passing the same root at both stages is
     // idempotent. Empty disables both rewrites.
     std::string source_root;
+    // External header roots mapped to stable tokens before `source_root` applies
+    // (ADR 0020's sysroot mapping), in match order. A build maps its staged or
+    // installed sysroot here so a header under it records `sysroot/include/...`
+    // instead of a host path; the same maps apply at compile and link time, and a
+    // relative record is never rewritten. Each `from` must be absolute and each
+    // `to` a non-empty relative prefix without `.`/`..` components.
+    std::vector<frontend::RecordedPathMap> root_maps;
     // The translation unit's own name, recorded in the debug bridge so a debugger
     // can open the file. Empty records "assembly", which is what the kr232
     // assembler recorded for every input before this existed.

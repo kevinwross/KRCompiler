@@ -6,9 +6,11 @@
 #include "krc/frontend/source_manager.h"
 
 using krc::frontend::LineColumn;
+using krc::frontend::RecordedPathMap;
 using krc::frontend::rewrite_recorded_path;
 using krc::frontend::SourceLocation;
 using krc::frontend::SourceManager;
+using krc::frontend::validate_recorded_path_map;
 
 TEST_CASE("source manager maps offsets to lines and columns") {
     SourceManager sources;
@@ -131,4 +133,110 @@ TEST_CASE("source manager records a rewritten debug path and keeps the physical 
     SourceManager plain;
     const auto plain_file = plain.add_buffer(name, "int main(void) { return 0; }\n");
     CHECK(plain.recorded_file_name(plain.location(plain_file, 0)) == name);
+}
+
+TEST_CASE("recorded path rewrite maps an external root to a stable token") {
+    const auto base = std::filesystem::current_path();
+    const auto repo = base / "checkout";
+    const auto sysroot = repo / "build" / "host-preset" / "stage" / "sysroot";
+    const std::vector<RecordedPathMap> maps{{sysroot.string(), "sysroot"}};
+
+    // A header under the mapped root records the token and the root-relative
+    // remainder, with `/` separators whatever the host's preferred separator is.
+    CHECK(rewrite_recorded_path(std::string{}, maps,
+                                (sysroot / "include" / "stdarg.h").string()) ==
+          "sysroot/include/stdarg.h");
+    // A token may be a relative path, not only a single component.
+    const std::vector<RecordedPathMap> nested_token{{sysroot.string(), "external/libc"}};
+    CHECK(rewrite_recorded_path(std::string{}, nested_token,
+                                (sysroot / "include" / "stdlib.h").string()) ==
+          "external/libc/include/stdlib.h");
+    // Relative paths are never rewritten, so the compile-time and link-time
+    // stages compose.
+    CHECK(rewrite_recorded_path(std::string{}, maps, "sysroot/include/stdarg.h") ==
+          "sysroot/include/stdarg.h");
+    // A path outside every mapped root is copied unchanged.
+    CHECK(rewrite_recorded_path(std::string{}, maps, (base / "other" / "prog.c").string()) ==
+          (base / "other" / "prog.c").string());
+    // A root that is a string prefix but not a path prefix does not match.
+    CHECK(rewrite_recorded_path(std::string{}, maps,
+                                (base / "checkout" / "build" / "host-preset" / "stage" /
+                                 "sysrootless" / "prog.c")
+                                    .string()) ==
+          (base / "checkout" / "build" / "host-preset" / "stage" / "sysrootless" /
+           "prog.c")
+              .string());
+}
+
+TEST_CASE("recorded path maps are tried in order and compose with the source root") {
+    const auto base = std::filesystem::current_path();
+    const auto repo = base / "checkout";
+    const auto sysroot = repo / "build" / "stage" / "sysroot";
+
+    // A nested root passed first wins over the enclosing source root, which is
+    // what keeps a staged sysroot from becoming `build/<preset>/stage/sysroot/...`.
+    const std::vector<RecordedPathMap> maps{{sysroot.string(), "sysroot"}};
+    CHECK(rewrite_recorded_path(repo.string(), maps,
+                                (sysroot / "include" / "stdio.h").string()) ==
+          "sysroot/include/stdio.h");
+    // A non-mapped path under the source root takes the root rewrite instead.
+    CHECK(rewrite_recorded_path(repo.string(), maps,
+                                (repo / "src" / "prog.c").string()) == "src/prog.c");
+    // A non-mapped external root stays absolute even with a source root.
+    CHECK(rewrite_recorded_path(repo.string(), maps, (base / "elsewhere" / "x.h").string()) ==
+          (base / "elsewhere" / "x.h").string());
+
+    // Two maps: the first matching entry wins, in the order they were given.
+    const std::vector<RecordedPathMap> ordered{{sysroot.string(), "sysroot"},
+                                               {repo.string(), "repo"}};
+    CHECK(rewrite_recorded_path(std::string{}, ordered,
+                                (sysroot / "include" / "stdio.h").string()) ==
+          "sysroot/include/stdio.h");
+    CHECK(rewrite_recorded_path(std::string{}, ordered,
+                                (repo / "src" / "prog.c").string()) == "repo/src/prog.c");
+}
+
+TEST_CASE("root-map validation requires an absolute source and a portable token") {
+    const auto base = std::filesystem::current_path();
+    const auto from = (base / "stage" / "sysroot").string();
+    std::string error;
+
+    CHECK(validate_recorded_path_map({from, "sysroot"}, error));
+    CHECK(error.empty());
+
+    CHECK_FALSE(validate_recorded_path_map({"relative/dir", "sysroot"}, error));
+    CHECK(error.find("must be an absolute path") != std::string::npos);
+
+    CHECK_FALSE(validate_recorded_path_map({from, ""}, error));
+    CHECK(error.find("must not be empty") != std::string::npos);
+
+    CHECK_FALSE(validate_recorded_path_map({from, (base / "token").string()}, error));
+    CHECK(error.find("must be relative") != std::string::npos);
+
+    // A `..` that lexical normalisation cannot cancel is refused; `.` components
+    // are removed by the normalisation, so `a/./b` is a valid relative token.
+    CHECK_FALSE(validate_recorded_path_map({from, "../escape"}, error));
+    CHECK(error.find("'.' or '..'") != std::string::npos);
+    CHECK(validate_recorded_path_map({from, "a/./b"}, error));
+}
+
+TEST_CASE("source manager records a token-mapped header path") {
+    const auto base = std::filesystem::current_path();
+    const auto sysroot = base / "recorded-sysroot";
+    const auto header = (sysroot / "include" / "array").string();
+    const auto source = (base / "checkout" / "src" / "prog.cpp").string();
+
+    SourceManager sources;
+    sources.set_recorded_source_root((base / "checkout").string());
+    sources.set_recorded_path_maps({{sysroot.string(), "sysroot"}});
+    const auto header_file = sources.add_buffer(header, "// std::array\n");
+    const auto source_file = sources.add_buffer(source, "int main() { return 0; }\n");
+
+    const auto header_location = sources.location(header_file, 0);
+    const auto source_location = sources.location(source_file, 0);
+    // Diagnostics and __FILE__ keep the physical path; only the debug record is
+    // mapped.
+    CHECK(std::string(sources.file_name(header_location)) == header);
+    CHECK(sources.recorded_file_name(header_location) == "sysroot/include/array");
+    CHECK(sources.recorded_file_name(source_location) == "src/prog.cpp");
 }

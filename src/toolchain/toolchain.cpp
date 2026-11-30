@@ -166,6 +166,19 @@ backend::OptimizationLevel optimization_level(const Options& options) {
                                 : backend::OptimizationLevel::O0;
 }
 
+// Checks the map half of the recorded-path policy before a stage can write a
+// record. A malformed map would otherwise be silently ignored, leaving a path the
+// host named in the object, which is exactly what the option exists to prevent.
+std::optional<std::string> validate_path_maps(const Options& options) {
+    for (const auto& map : options.root_maps) {
+        std::string error;
+        if (!frontend::validate_recorded_path_map(map, error)) {
+            return error;
+        }
+    }
+    return std::nullopt;
+}
+
 void append_debug_info(linker::KroObject& object, std::string_view debug_info) {
     if (debug_info.empty()) {
         return;
@@ -238,6 +251,10 @@ void strip_target_directive(std::string& assembly) {
 AssembleResult assemble_impl(std::string_view assembly, std::string_view debug_info,
                              const Options& options) {
     AssembleResult result;
+    if (const auto map_error = validate_path_maps(options)) {
+        result.error = *map_error;
+        return result;
+    }
     const auto id = to_target_id(options.target);
     const auto& profile = target::get_target(id);
     linker::KroObject object;
@@ -287,7 +304,7 @@ AssembleResult assemble_impl(std::string_view assembly, std::string_view debug_i
         const std::string recorded =
             options.source_name.empty()
                 ? std::string("assembly")
-                : frontend::rewrite_recorded_path(options.source_root,
+                : frontend::rewrite_recorded_path(options.source_root, options.root_maps,
                                                   options.source_name);
         if (!asm_kr232::assemble(assembly, recorded, assembled, error, options.far_calls)) {
             result.error = "KR232 assembler: " + error;
@@ -368,6 +385,10 @@ struct LinkedOutput {
 LinkedOutput link_impl(std::span<const Object> objects, const Options& options) {
     LinkedOutput output;
     auto& result = output.result;
+    if (const auto map_error = validate_path_maps(options)) {
+        result.error = *map_error;
+        return output;
+    }
     if (objects.empty()) {
         result.error = "linker requires at least one object";
         return output;
@@ -398,7 +419,7 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
         result.error = error;
         return output;
     }
-    if (!linker::attach_kdbg(image, options.source_root, error)) {
+    if (!linker::attach_kdbg(image, options.source_root, options.root_maps, error)) {
         result.error = error;
         return output;
     }
@@ -604,6 +625,15 @@ CompileResult compile(const Source& source, const Options& options) {
         finish_compile(result, diagnostics, sources);
         return result;
     }
+    // The sysroot/header maps are part of the same policy, and a malformed one is
+    // refused before any debug path is recorded rather than silently skipped.
+    if (const auto map_error = validate_path_maps(options)) {
+        frontend::SourceManager sources;
+        frontend::DiagnosticEngine diagnostics(sources);
+        diagnostics.report(frontend::Severity::Error, *map_error);
+        finish_compile(result, diagnostics, sources);
+        return result;
+    }
     const auto id = to_target_id(options.target);
     const auto& profile = target::get_target(id);
     const auto level = optimization_level(options);
@@ -637,6 +667,7 @@ CompileResult compile(const Source& source, const Options& options) {
 
     frontend::SourceManager sources;
     sources.set_recorded_source_root(options.source_root);
+    sources.set_recorded_path_maps(options.root_maps);
     frontend::DiagnosticEngine diagnostics(sources);
     frontend::Preprocessor preprocessor(sources, diagnostics, profile,
                                         preprocessor_options(options));
@@ -806,7 +837,8 @@ CompileResult compile(const Source& source, const Options& options) {
     } else if (id == target::TargetId::Kr216) {
         backend::Kr216Backend backend(
             *module, profile, level,
-            frontend::rewrite_recorded_path(options.source_root, options.source_name));
+            frontend::rewrite_recorded_path(options.source_root, options.root_maps,
+                                            options.source_name));
         auto assembly = backend.emit(backend_error);
         if (!assembly) {
             diagnostics.report(frontend::Severity::Error,

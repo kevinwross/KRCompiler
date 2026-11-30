@@ -58,6 +58,8 @@ void print_usage(std::ostream& out) {
         << "  -I DIR, -IDIR          Add an include search directory\n"
         << "  --sysroot DIR          Use DIR as the target sysroot\n"
         << "  --source-root DIR      Record debug source paths relative to an absolute DIR\n"
+        << "  --root-map FROM=TO     Record debug paths under absolute FROM as TO/...\n"
+        << "                         (repeatable; the first match wins)\n"
         << "\n"
         << "Targets:\n"
         << "  kr32                   ILP32; C and C++\n"
@@ -187,6 +189,44 @@ toolchain::Diagnostic error_diagnostic(std::string message) {
     return diagnostic;
 }
 
+// Parses the `FROM=TO` operand of `--root-map` (ADR 0020). The split is at the
+// last '=' so a directory name containing '=' stays part of FROM; the token TO
+// is a portable prefix, so it may not contain one. The map is validated by the
+// caller through the shared rule so the driver and the facade refuse the same
+// values.
+bool parse_root_map(std::string_view operand, krc::frontend::RecordedPathMap& map,
+                    std::string& error) {
+    const auto separator = operand.rfind('=');
+    if (separator == std::string_view::npos || separator == 0 ||
+        separator + 1 >= operand.size()) {
+        error = "--root-map requires FROM=TO";
+        return false;
+    }
+    map.from = std::string(operand.substr(0, separator));
+    map.to = std::string(operand.substr(separator + 1));
+    if (map.to.find('=') != std::string::npos) {
+        error = "--root-map token '" + map.to + "' must not contain '='";
+        return false;
+    }
+    return true;
+}
+
+// Validates and appends one `--root-map` value to `maps`, returning false with
+// `error` filled when the operand or the resulting map is not portable.
+bool add_root_map(std::string_view operand,
+                  std::vector<krc::frontend::RecordedPathMap>& maps,
+                  std::string& error) {
+    krc::frontend::RecordedPathMap map;
+    if (!parse_root_map(operand, map, error)) {
+        return false;
+    }
+    if (!krc::frontend::validate_recorded_path_map(map, error)) {
+        return false;
+    }
+    maps.push_back(std::move(map));
+    return true;
+}
+
 }  // namespace
 
 namespace {
@@ -201,6 +241,7 @@ int run_image(int argc, char** argv) {
     std::string output_path;
     std::string map_path;
     std::string source_root;
+    std::vector<krc::frontend::RecordedPathMap> root_maps;
     std::string sym_path;
     std::string listing_path;
     bool want_listing = false;
@@ -229,6 +270,8 @@ int run_image(int argc, char** argv) {
                          "  --entry=NAME       Entry symbol (default _start)\n"
                          "  --flat             Write the raw image instead of a container\n"
                          "  --source-root=DIR  Rewrite absolute debug source paths under DIR\n"
+                         "  --root-map=FROM=TO Rewrite debug paths under absolute FROM as TO/...\n"
+                         "                     (repeatable; the first match wins)\n"
                          "  --map=FILE         Write the deterministic image map\n"
                          "  --sym=FILE         Write the kr32 symbol sidecar\n"
                          "  -l [FILE]          Write a listing (default <output>.lst)\n"
@@ -267,6 +310,15 @@ int run_image(int argc, char** argv) {
         }
         if (argument.starts_with("--source-root=")) {
             source_root = std::string(argument.substr(std::string_view("--source-root=").size()));
+            continue;
+        }
+        if (argument.starts_with("--root-map=")) {
+            std::string error;
+            if (!add_root_map(argument.substr(std::string_view("--root-map=").size()),
+                              root_maps, error)) {
+                std::cerr << "krc image: " << error << '\n';
+                return 1;
+            }
             continue;
         }
         if (argument.starts_with("--target=")) {
@@ -352,6 +404,7 @@ int run_image(int argc, char** argv) {
     options.entry = entry;
     options.base = base_set ? base : 0;
     options.symbol_sidecar = !sym_path.empty();
+    options.root_maps = std::move(root_maps);
     options.source_root = source_root;
 
     std::vector<toolchain::Object> objects;
@@ -487,6 +540,7 @@ int main(int argc, char** argv) {
     std::string output_path;
     std::string sysroot_path = KRC_SYSROOT_DIR;
     std::string source_root;
+    std::vector<frontend::RecordedPathMap> root_maps;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
@@ -656,6 +710,30 @@ int main(int argc, char** argv) {
             }
             continue;
         }
+        // The sysroot/header half of ADR 0020's path policy: an external root is
+        // recorded as a stable token instead of its host path. Repeatable; the
+        // first matching entry wins, so a nested root is passed before an
+        // enclosing one.
+        if (argument == "--root-map") {
+            if (i + 2 >= argc) {
+                return fail("--root-map requires FROM and TO");
+            }
+            std::string error;
+            if (!add_root_map(std::string(argv[i + 1]) + "=" + argv[i + 2], root_maps,
+                              error)) {
+                return fail(error);
+            }
+            i += 2;
+            continue;
+        }
+        if (argument.starts_with("--root-map=")) {
+            std::string error;
+            if (!add_root_map(argument.substr(std::string_view("--root-map=").size()),
+                              root_maps, error)) {
+                return fail(error);
+            }
+            continue;
+        }
         if (argument == "-c") {
             emit_object = true;
             continue;
@@ -690,9 +768,9 @@ int main(int argc, char** argv) {
 
     // The compile-time source-path policy (ADR 0020). A root that is not absolute
     // cannot name the prefix of an absolute recorded path, and an input outside
-    // the root would keep its absolute form, so both are refused here rather than
-    // leaving an object that still depends on where it was built. A relative
-    // input is already portable and is copied unchanged.
+    // every mapped root would keep its absolute form, so both are refused here
+    // rather than leaving an object that still depends on where it was built. A
+    // relative input is already portable and is copied unchanged.
     if (!source_root.empty()) {
         if (dump_symbols) {
             return fail("--source-root applies to compilation and linking, not "
@@ -701,13 +779,32 @@ int main(int argc, char** argv) {
         if (!std::filesystem::path(source_root).is_absolute()) {
             return fail("--source-root '" + source_root + "' must be an absolute path");
         }
+    }
+    if (!root_maps.empty() && dump_symbols) {
+        return fail("--root-map applies to compilation and linking, not --dump-symbols");
+    }
+    // A build that passes no recorded-path option records exactly what it was
+    // given, as before; only a build that asked for portability is checked.
+    if (!source_root.empty() || !root_maps.empty()) {
         for (const auto& input : inputs) {
             const std::filesystem::path path(input);
-            if (path.is_absolute() &&
-                frontend::rewrite_recorded_path(source_root, input) == input) {
+            if (!path.is_absolute()) {
+                continue;
+            }
+            bool covered = !source_root.empty() &&
+                           frontend::rewrite_recorded_path(source_root, input) != input;
+            if (!covered && !root_maps.empty()) {
+                covered = frontend::rewrite_recorded_path(std::string{}, root_maps, input) !=
+                          input;
+            }
+            if (covered) {
+                continue;
+            }
+            if (!source_root.empty()) {
                 return fail("--source-root '" + source_root + "' does not contain input '" +
                             input + "'");
             }
+            return fail("no --root-map contains input '" + input + "'");
         }
     }
 
@@ -793,10 +890,11 @@ int main(int argc, char** argv) {
     options.rtti = rtti;
     options.optimize = optimization;
     options.include_paths = include_paths;
-    // The same option value reaches the linker for the KR16 image this verb
-    // links itself; the linker leaves the paths the compiler already made
-    // relative alone, so the two stages compose.
+    // The same option values reach the linker for the KR16 image this verb links
+    // itself; the linker leaves the paths the compiler already made relative
+    // alone, so the two stages compose.
     options.source_root = source_root;
+    options.root_maps = root_maps;
     if (emit_assembly || emit_object) {
         options.stage = toolchain::Stage::Assembly;
     } else if (dump_ir || dump_stats) {
