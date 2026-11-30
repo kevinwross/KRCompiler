@@ -723,6 +723,7 @@ krc image [options] objects... -o image
 | `-I DIR`, `-IDIR` | Add an include directory, before the sysroot |
 | `--sysroot DIR`, `--sysroot=DIR` | Replace the target sysroot |
 | `--source-root DIR`, `--source-root=DIR` | Record debug source paths relative to `DIR`, which must be absolute. Only absolute paths under `DIR` are rewritten, before the debug data and generated assembly exist, so the object does not depend on where it was built. Relative inputs are unchanged; a relative root or an absolute input outside `DIR` is refused |
+| `--root-map FROM=TO`, repeated | Map an absolute external root (the staged sysroot in particular) to a stable relative prefix: an absolute path under `FROM` records `TO` plus its `/`-separated remainder. The first matching entry wins, and the maps are applied before `--source-root`. `FROM` must be absolute and `TO` non-empty relative without `.` or `..` components. Every absolute input must be under `--source-root` or one of the maps when the option is used |
 | `-l [FILE]`, `--listing=FILE` | Write a listing; the default name derives from the output name or the source. A bare `-l` consumes the next argument only when it ends in `.lst`; use `--listing=FILE` for any other name |
 | `--dump-symbols FILE` | Decode KDBG from a `.kr32`, `.kr16`, `.kr216`, or `.kr232` image |
 | `--json` | JSON output for `--dump-symbols` |
@@ -753,6 +754,7 @@ krc image [options] objects... -o image
 | `--base=ADDR` | Image base; decimal or `0x` hex, and `0` uses the target's default |
 | `--flat` | Write a raw image instead of a container |
 | `--source-root=DIR` | At link time, rewrite debug source paths that are still absolute under `DIR`; paths the compiler already made relative are left alone |
+| `--root-map=FROM=TO`, repeated | At link time, map bridge records under the absolute `FROM` to the stable relative `TO` before the `--source-root` rewrite; the first matching entry wins and a record already made portable is left alone |
 | `--map=FILE` | Write the deterministic map |
 | `--sym=FILE` | Write the KR32 symbol sidecar |
 | `-l [FILE]`, `--listing=FILE` | Write a linked listing |
@@ -785,6 +787,7 @@ krld [options] objects... -o image
 | `--sym=FILE`, `--sym FILE` | Write the KR32 symbol sidecar |
 | `--layout=FILE` | Place named sections from `NAME ADDRESS` lines |
 | `--source-root=DIR` | Rewrite debug source paths that are still absolute under `DIR`; a path already made relative by `krc --source-root` is left alone |
+| `--root-map=FROM=TO`, repeated | Rewrite debug source paths under the absolute `FROM` to the stable relative `TO` before the `--source-root` rewrite; the first matching entry wins and a path already made portable is left alone |
 | `--print-size` | Print each section's address, size, and alignment |
 | `--gc-sections` | Drop named `.text.<name>` sections the entry cannot reach |
 
@@ -868,16 +871,39 @@ without the option portable; passing the same root at both stages changes
 nothing on the second pass. A build without `-O` and one with `-O1` are
 byte-identical; `-O0` changes instructions, not the ABI.
 
+A header reached through an external root — the sysroot in particular — records
+that root's absolute path unless a repeatable `--root-map=FROM=TO` maps it to a
+stable prefix. The first matching entry wins, and the maps apply before
+`--source-root`, so a staged sysroot nested under a checkout records
+`sysroot/include/stdarg.h` rather than `build/<preset>/stage/sysroot/...`. The
+same maps apply at link time to records the compiler left absolute. A build that
+passes no map keeps its historical recorded paths.
+
 ```powershell
 # The same source compiles to the same object from two different checkouts.
 & $krc -c C:\work\checkout-a\src\prog.c --source-root=C:\work\checkout-a -o prog-a.kro
 & $krc -c C:\work\checkout-b\src\prog.c --source-root=C:\work\checkout-b -o prog-b.kro
 # prog-a.kro and prog-b.kro are byte-identical; both record src/prog.c.
+
+# Headers under each host's staged sysroot record the same `sysroot/` prefix.
+& $krc -c C:\work\checkout-a\src\vec.cpp --source-root=C:\work\checkout-a `
+    --root-map=C:\work\checkout-a\build\stage\sysroot=sysroot -o vec-a.kro
+& $krc -c C:\work\checkout-b\src\vec.cpp --source-root=C:\work\checkout-b `
+    --root-map=C:\work\checkout-b\build\stage\sysroot=sysroot -o vec-b.kro
+# vec-a.kro and vec-b.kro are byte-identical; each records sysroot/include/....
 ```
 
-A header resolved through an absolute sysroot outside the root keeps its
-recorded path, so objects whose code comes from headers are not yet portable
-across hosts; remapping the sysroot is a separate decision (ADR 0020).
+`__FILE__` and diagnostics still quote the physical path, and a header under a
+root no map names keeps that root's path, so a build that wants host-independent
+objects must map every external root it reaches.
+
+The build sets `KRC_BUILD_PATH_REMAP` (default `ON`) and `KRC_SYSROOT_TOKEN`
+(default `sysroot`) to pass these options to the `krc` invocations that produce
+the staged runtimes and to the link recipe that builds test images. The staged
+runtime objects' bytes therefore change with the option on — only the recorded
+path strings and the debug-label hashes that cover them, not instructions or
+layout — and a build with `-DKRC_BUILD_PATH_REMAP=OFF` reproduces the historical
+bytes.
 
 ### Listings and maps
 
@@ -921,8 +947,8 @@ A missing file input is reported before compilation:
   source or in a wrapper header. (The library API has a `defines` field; the
   `krc` command line does not expose it.)
 - **No `-g`.** Debug information is always produced and always linked; there is
-  no level to turn it off. `--source-root` (at compile or link time) and
-  `--dump-symbols` are the controls that exist.
+  no level to turn it off. `--source-root` and `--root-map` (at compile or link
+  time) and `--dump-symbols` are the controls that exist.
 - **No library search path.** `-L` and a library `-l` do not exist; every runtime
   object is named on the link line. (`krc -l` is a listing request, not a
   library.) `krld` reads KRO archives if one is given, but the toolchain ships no

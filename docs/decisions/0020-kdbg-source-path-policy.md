@@ -133,3 +133,99 @@ cannot repair the object or the hash.
   Rejected: it would make the recorded bytes depend on the working directory,
   symlinks and case folding, which is exactly the host dependence the option
   exists to remove.
+
+## Amendment: sysroot/header mapping (2026-11-30)
+
+This supersedes the scope bullet of the compile-time amendment above and resolves
+its stated open consequence: headers reached outside `--source-root` are
+normalised too, by a mapping the caller supplies. The previous amendment solved
+the translation unit's own path and left `sysroot/`, `<tuple>` and every other
+external header recording the build host's absolute path.
+
+### Why the source root is not enough
+
+The real build compiles `targets/**` with absolute source paths and reaches the
+staged sysroot at `<build>/<preset>/stage/sysroot`, which is under the source
+root but not portable: the preset name is part of it. A header's path is length-
+and content-significant in the ways the compile-time amendment lists — the
+`.debug_info` bridge records it, KR232's assembler hashes the whole assembly
+text into every `.L<hex>_` label, and KR216 hashes the recorded source and
+definition names — so an object whose code comes from a header differs between
+two hosts before a linker runs, and the staged runtime objects (which include
+`<stdarg.h>`, `<stdlib.h>`, `<time.h>` and `<locale.h>`) differ with it. A linked
+image inherits those records and keeps differing.
+
+### Decision
+
+- `krc` accepts a repeatable `--root-map=FROM=TO` at compile time as well as at
+  link time; `krc image` and `krld` accept it at link time (the `--source-root`
+  spelling of each tool stays as it was). `krc` also accepts the two-argument
+  form `--root-map FROM TO`. `FROM` is an absolute directory; `TO` is a
+  non-empty relative prefix whose components are neither `.` nor `..` — a single
+  token such as `sysroot` or a relative path such as `external/libc`. A malformed
+  map is refused and named, because a silently ignored map leaves the host path
+  the option exists to remove.
+- A recorded path that is absolute is matched against the maps in the order they
+  were given, and the first match wins: the remainder under `FROM` is appended to
+  `TO` with `/` separators. Only then is `--source-root` consulted. A build maps
+  its staged sysroot first, so a header under it records
+  `sysroot/include/stdarg.h` rather than `build/<preset>/stage/sysroot/...` or an
+  installed absolute prefix. The mapping is lexical and exact, with the same
+  component comparison, filesystem independence and `/` output as the source-root
+  rewrite, and a relative path is never rewritten.
+- Compose with the two rewrites that already exist:
+  1. the compile stage applies the maps and then the source root before the debug
+     bridge and the generated assembly exist;
+  2. the link stage applies the same maps to bridge records that are still
+     absolute, then its source-root rewrite, which keeps its historical
+     filesystem-relative behaviour and its tolerance of a relative root;
+  3. a record the compile stage made relative — token or root-relative — is left
+     alone at link, so passing the same options at both stages is idempotent.
+- At compile time every absolute input must be under `--source-root` or under one
+  of the maps; an input no option covers is refused with the input named, and a
+  relative input is still copied unchanged. A build that passes neither option
+  records exactly what it did before.
+- The build wires the option in behind `KRC_BUILD_PATH_REMAP` (default `ON`) and
+  `KRC_SYSROOT_TOKEN` (default `sysroot`): the `krc` invocations that produce the
+  staged KR32/KR16 runtimes and KR232 packages pass
+  `--source-root=<source tree>` and `--root-map=<staged sysroot>=<token>`, and
+  the image link helpers take the same options as an optional `REMAP_ARGS` list.
+  A build with the option off produces the historical bytes.
+
+### Consequences
+
+- The staged runtime objects and the images linked by the recipe that passes the
+  options no longer carry a per-host source root or sysroot root, so they are
+  byte-identical between a Windows and a Linux checkout of the same revision.
+  Turning the build option off restores the previous bytes for a debugging
+  session that wants the physical paths.
+- The bytes of the shipped staged runtimes change when the option is on: only
+  path strings in `.debug_info`/`.debug_line` and the debug-label hashes that
+  cover them change. Executable instructions, section layout, relocations and the
+  ABI do not; a consumer that links the runtime is unaffected.
+- What remains host-dependent: `__FILE__` and diagnostics still quote the
+  physical path; a header under an absolute root no map covers (for example an
+  external `-I` tree, or a sysroot not passed to `--root-map`) still records that
+  root; and an object compiled without the options keeps its absolute paths. The
+  test suite's fixture compiles generally keep their historical command lines, so
+  an image built from such a fixture can still carry that fixture's sysroot path
+  unless the recipe passes the map.
+- No KRO section, symbol, `.debug_info` record or KDBG field changes, and no
+  format version moves; only path strings carry different bytes.
+
+### Alternatives considered
+
+- **Let `--source-root` be repeated, each root mapping to its own relative
+  path.** Rejected: two records from different roots could collide (`include/x.h`
+  from the sysroot and from a checkout) and a debugger could not tell them apart.
+  A token names the origin and keeps the record unambiguous.
+- **Take all roots as one list in a single option value.** Rejected: the other
+  include-like options are repeatable, and a repeated option keeps a clear
+  first-match order without inventing a list syntax.
+- **Map only at link time.** Rejected for the same reason the compile-time
+  amendment gives: the object's own bytes and the KR232/KR216 label hashes depend
+  on the paths before a linker sees them.
+- **Map the compiler's default sysroot automatically.** Rejected: the link-time
+  stage is a separate program with no sysroot concept, so a build could not pass
+  the same mapping to both stages, and an implicit mapping is one the caller
+  cannot see in the command line it reviews.

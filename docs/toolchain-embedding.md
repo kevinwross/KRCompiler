@@ -113,6 +113,7 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 | `include_paths`, `defines` | passed to the preprocessor; a define is `NAME` or `NAME=VALUE` |
 | `source_name` | the debug name recorded for the translation unit |
 | `source_root` | rewrite recorded source paths (ADR 0020). `compile`/`build` apply it to the debug bridge, the generated assembly and `source_name`, and require an absolute directory; `link` applies it to the bridge records it merges and accepts a relative root. A relative path is never rewritten, so passing the same root at both stages is idempotent |
+| `root_maps` | external header roots mapped to stable tokens, in match order (ADR 0020): `std::vector<frontend::RecordedPathMap>` whose `from` is an absolute directory and whose `to` is a non-empty relative prefix without `.`/`..`. Every stage applies them before `source_root`; the first match wins, and a malformed map is refused before a record is written. A host maps its staged or installed sysroot so headers under it record `sysroot/include/...` instead of a host path |
 | `gc_sections` | drop sections the entry symbol cannot reach, at `.text.<name>` granularity |
 | `section_addresses` | `NAME`/`ADDRESS` placements, as a `krld` layout file holds |
 | `far_calls` | KR232: emit the wide call form for a large runtime |

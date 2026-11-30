@@ -398,6 +398,14 @@ Each has a source beside it: `tests/golden/generate.cpp`, `kr32os/build.ps1`,
 `kernel-draw.s`), and `tests/fixtures/kr232-fixture.s`. Delete the build directory
 and the build recreates all of them.
 
+`krcompiler` maps the staged sysroot's recorded paths through
+`KRC_BUILD_PATH_REMAP` (default `ON`) and `KRC_SYSROOT_TOKEN` (default
+`sysroot`): the `krc` invocations that produce the staged runtimes pass
+`--source-root=<source tree>` and `--root-map=<staged sysroot>=<token>`, so
+those objects record `targets/...` and `sysroot/include/...` rather than the
+host's absolute paths (ADR 0020). `-DKRC_BUILD_PATH_REMAP=OFF` reproduces the
+historical bytes for a debugging session that wants the physical paths.
+
 ### 7.2 An installed compiler prefix
 
 ```text

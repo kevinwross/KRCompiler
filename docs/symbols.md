@@ -344,8 +344,8 @@ supported source-level debug level for those targets until a location producer
 exists, because inlining and reordering can remove the function a stop is in and
 change which line a pc belongs to; debug them at `-O0` or `-O1`.
 
-Source paths are copied from the `.debug_info` bridge. Two rewrites apply the
-same rule — an absolute path under the root becomes a `/`-separated path
+Source paths are copied from the `.debug_info` bridge. Three rewrites apply the
+same rule — an absolute path under a mapped root becomes a `/`-separated path
 relative to it, every other path is left unchanged:
 
 - `krc --source-root=DIR` at compile time rewrites the path the compiler
@@ -353,17 +353,28 @@ relative to it, every other path is left unchanged:
   object itself is independent of the absolute root; the option must name an
   absolute directory there. With no option the recorded path is what the
   command line named.
+- `krc --root-map=FROM=TO` (repeatable) at compile time maps an external header
+  root — the staged or installed sysroot in particular — onto a stable prefix:
+  an absolute record under `FROM` becomes `TO` plus the `/`-separated remainder,
+  so a header under the staging sysroot records `sysroot/include/stdarg.h`. The
+  maps are tried in the order given and the first match wins; they are consulted
+  before `--source-root`, which keeps a sysroot nested under the checkout from
+  becoming `build/<preset>/stage/sysroot/...`. `krld --root-map=FROM=TO` (and
+  `krc image --root-map=FROM=TO`) applies the same maps to bridge records that
+  are still absolute.
 - `krld --source-root=DIR` (and `krc image --source-root=DIR`) rewrites the
   bridge records the linker merges before writing KDBG. It now rewrites only
   records that are still absolute, so a path the compiler already made relative
-  is not rewritten a second time.
+  or token-mapped is not rewritten a second time.
 
 Passing the project root at compile time keeps repository sources portable and
 makes two builds from different absolute roots produce identical objects;
 passing it at link time does the same for an image linked from objects that were
-compiled without it. A path outside the root — typically a header resolved
-through an absolute sysroot — keeps its recorded form and remains
-host-dependent.
+compiled without it. A header under an external root records that root's path
+unless the build maps it; the build maps its staged sysroot by default through
+`KRC_BUILD_PATH_REMAP`/`KRC_SYSROOT_TOKEN`, which is what makes the staged
+runtime objects and the linked images byte-identical across hosts. `__FILE__`
+and diagnostics keep the physical path.
 
 ## Tooling
 
