@@ -408,6 +408,13 @@ those objects record `targets/...` and `sysroot/include/...` rather than the
 host's absolute paths (ADR 0020). `-DKRC_BUILD_PATH_REMAP=OFF` reproduces the
 historical bytes for a debugging session that wants the physical paths.
 
+A `krc` invocation that passes either option is fail-closed (ADR 0020's third
+amendment): any absolute header root it records that neither option covers stops
+the compile and names the path, so a runtime source that starts including an
+unmapped absolute tree cannot silently make the shipped object host-dependent.
+Add a `--root-map=<absolute directory>=<token>` for that root rather than
+`--record-absolute-paths`, which restores the host path only for debugging.
+
 ### 7.2 An installed compiler prefix
 
 ```text

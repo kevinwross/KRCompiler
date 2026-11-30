@@ -743,8 +743,9 @@ krc image [options] objects... -o image
 | `-o FILE` | Output path |
 | `-I DIR`, `-IDIR` | Add an include directory, before the sysroot |
 | `--sysroot DIR`, `--sysroot=DIR` | Replace the target sysroot |
-| `--source-root DIR`, `--source-root=DIR` | Record debug source paths relative to `DIR`, which must be absolute. Only absolute paths under `DIR` are rewritten, before the debug data and generated assembly exist, so the object does not depend on where it was built. Relative inputs are unchanged; a relative root or an absolute input outside `DIR` is refused |
-| `--root-map FROM=TO`, repeated | Map an absolute external root (the staged sysroot in particular) to a stable relative prefix: an absolute path under `FROM` records `TO` plus its `/`-separated remainder. The first matching entry wins, and the maps are applied before `--source-root`. `FROM` must be absolute and `TO` non-empty relative without `.` or `..` components. Every absolute input must be under `--source-root` or one of the maps when the option is used |
+| `--source-root DIR`, `--source-root=DIR` | Record debug source paths relative to `DIR`, which must be absolute. Only absolute paths under `DIR` are rewritten, before the debug data and generated assembly exist, so the object does not depend on where it was built. Relative inputs are unchanged; a relative root is refused, and an absolute input outside `DIR` (and outside every `--root-map`) is refused unless `--record-absolute-paths` is given |
+| `--root-map FROM=TO`, repeated | Map an absolute external root (the staged sysroot in particular) to a stable relative prefix: an absolute path under `FROM` records `TO` plus its `/`-separated remainder. The first matching entry wins, and the maps are applied before `--source-root`. `FROM` must be absolute and `TO` non-empty relative without `.` or `..` components. Every absolute input must be under `--source-root` or one of the maps when the option is used, and a path the compiler records that no map covers is refused (see `--record-absolute-paths`) |
+| `--record-absolute-paths` | Opt out of the fail-closed recorded-path policy: in a build that passes `--source-root` or `--root-map`, an absolute recorded path no option covers is recorded unchanged instead of refusing the translation unit. It changes no rewrite and is a compile-stage option, not a link one. Use it for a debugging session that wants the physical external paths; a cross-host build wants the `--root-map` instead |
 | `-l [FILE]`, `--listing=FILE` | Write a listing; the default name derives from the output name or the source. A bare `-l` consumes the next argument only when it ends in `.lst`; use `--listing=FILE` for any other name |
 | `--dump-symbols FILE` | Decode KDBG from a `.kr32`, `.kr16`, `.kr216`, or `.kr232` image |
 | `--json` | JSON output for `--dump-symbols` |
@@ -900,6 +901,26 @@ stable prefix. The first matching entry wins, and the maps apply before
 same maps apply at link time to records the compiler left absolute. A build that
 passes no map keeps its historical recorded paths.
 
+A remap build is fail-closed about the roots it does not cover. When
+`--source-root` or a `--root-map` is given, every absolute path the compiler
+records must be under one of them; a path under neither — a header from an
+absolute `-I` tree whose root was never mapped, for example — is refused before
+the object and the generated assembly exist, and the diagnostic names the path
+and the map to add:
+
+```
+error: recorded path 'C:/sdk/include/sdk/mathx.h' is absolute and covered by no
+--root-map; add --root-map=<absolute directory>=<token> to name its origin, or
+pass --record-absolute-paths to record host paths
+```
+
+A relative path is never refused, a header that contributes no code records
+nothing, and a build that passes no remap option records exactly what it did
+before. `--record-absolute-paths` opts out for a debugging session that wants the
+physical paths; it changes no rewrite and is a compile-stage option. The
+link-time rewrite stays tolerant, because `krld` and `krc image` may be given
+objects compiled without the policy.
+
 ```powershell
 # The same source compiles to the same object from two different checkouts.
 & $krc -c C:\work\checkout-a\src\prog.c --source-root=C:\work\checkout-a -o prog-a.kro
@@ -912,11 +933,20 @@ passes no map keeps its historical recorded paths.
 & $krc -c C:\work\checkout-b\src\vec.cpp --source-root=C:\work\checkout-b `
     --root-map=C:\work\checkout-b\build\stage\sysroot=sysroot -o vec-b.kro
 # vec-a.kro and vec-b.kro are byte-identical; each records sysroot/include/....
+
+# An external SDK's headers record its stable token, not the host root.
+& $krc -c C:\work\checkout-a\src\prog.c --source-root=C:\work\checkout-a `
+    -I C:\sdk-a\include --root-map=C:\sdk-a=external -o prog-a.kro
+& $krc -c C:\work\checkout-b\src\prog.c --source-root=C:\work\checkout-b `
+    -I C:\sdk-b\include --root-map=C:\sdk-b=external -o prog-b.kro
+# Both objects record external/include/...; without the two maps the first
+# compile is refused, and --record-absolute-paths would record C:\sdk-a\... and
+# C:\sdk-b\... instead.
 ```
 
-`__FILE__` and diagnostics still quote the physical path, and a header under a
-root no map names keeps that root's path, so a build that wants host-independent
-objects must map every external root it reaches.
+`__FILE__` and diagnostics still quote the physical path. A build that wants
+host-independent objects must map every external root it reaches; the fail-closed
+compile refuses one it missed rather than shipping the host path.
 
 The build sets `KRC_BUILD_PATH_REMAP` (default `ON`) and `KRC_SYSROOT_TOKEN`
 (default `sysroot`) to pass these options to the `krc` invocations that produce
@@ -956,6 +986,7 @@ the line, and marks the column. Linker errors are one-line `krld:` messages.
 | `KR16 branch displacement does not fit in 8 signed bits` | A conditional branch is too far; unconditional branches are promoted automatically | Restructure the code, or split the function |
 | `target 'kr32' does not accept assembly input for -c` | `krc -c` was given a `.s` file for KR32 | Pass the `.s` file to `krld` or `krc image` |
 | `-S and -c both write to -o; run them separately` | Both output-selecting flags with one `-o` | Run two invocations |
+| `recorded path '<path>' is absolute and covered by no --root-map` | A build that passed `--source-root` or `--root-map` included an absolute external root no option covers (an SDK's `-I` tree, for example) | Add `--root-map=<absolute directory>=<token>` for that root, or `--record-absolute-paths` to record the host path |
 | `unknown target 'kr128'` | Misspelled target | Use `--list-targets` |
 | `error: target 'kr64' has no code generator yet` | Code generation requested for KR64 (`-S` or `-c`) | Use `-fsyntax-only`, `-E`, `--dump-ast`, or `--dump-ir` |
 
@@ -968,8 +999,9 @@ A missing file input is reported before compilation:
   source or in a wrapper header. (The library API has a `defines` field; the
   `krc` command line does not expose it.)
 - **No `-g`.** Debug information is always produced and always linked; there is
-  no level to turn it off. `--source-root` and `--root-map` (at compile or link
-  time) and `--dump-symbols` are the controls that exist.
+  no level to turn it off. `--source-root`, `--root-map` (at compile or link
+  time), `--record-absolute-paths` (compile time) and `--dump-symbols` are the
+  controls that exist.
 - **No library search path.** `-L` and a library `-l` do not exist; every runtime
   object is named on the link line. (`krc -l` is a listing request, not a
   library.) `krld` reads KRO archives if one is given, but the toolchain ships no

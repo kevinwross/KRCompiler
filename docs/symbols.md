@@ -371,10 +371,21 @@ Passing the project root at compile time keeps repository sources portable and
 makes two builds from different absolute roots produce identical objects;
 passing it at link time does the same for an image linked from objects that were
 compiled without it. A header under an external root records that root's path
-unless the build maps it; the build maps its staged sysroot by default through
-`KRC_BUILD_PATH_REMAP`/`KRC_SYSROOT_TOKEN`, which is what makes the staged
-runtime objects and the linked images byte-identical across hosts. `__FILE__`
-and diagnostics keep the physical path.
+only when the build names the root; the build maps its staged sysroot by default
+through `KRC_BUILD_PATH_REMAP`/`KRC_SYSROOT_TOKEN`, which is what makes the
+staged runtime objects and the linked images byte-identical across hosts.
+`__FILE__` and diagnostics keep the physical path.
+
+The compile stage is fail-closed in a remap build (ADR 0020's third amendment).
+When `--source-root` or a `--root-map` is given, every absolute path the
+compiler records must be under one of them; a path under neither is refused
+before the object and the generated assembly exist, and the diagnostic names the
+path and the `--root-map=<absolute directory>=<token>` that would cover it. A
+relative path is never refused, a header that contributes no code records
+nothing, and a build that passes no remap option records exactly what it did
+before. `--record-absolute-paths` opts out for a debugging session that wants
+the physical location; it changes no rewrite. The link-time rewrite stays
+tolerant, because it may be given objects compiled without the policy.
 
 ## Tooling
 

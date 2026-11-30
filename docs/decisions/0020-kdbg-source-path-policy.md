@@ -229,3 +229,115 @@ image inherits those records and keeps differing.
   stage is a separate program with no sysroot concept, so a build could not pass
   the same mapping to both stages, and an implicit mapping is one the caller
   cannot see in the command line it reviews.
+
+## Amendment: fail-closed unmapped header roots (2026-11-30)
+
+This supersedes the sysroot/header amendment's remaining host-dependence
+consequence: a header under an absolute root no map covers is no longer recorded
+silently. Mapping only helps a build that names every root it reaches, and the
+previous amendment left a build that missed one looking correct while its bytes
+depended on the host.
+
+### Why a supplied map is not enough
+
+The sysroot/header mapping removes host paths only for the roots the caller
+names. A header reached through an absolute `-I` tree — an installed SDK, a
+package manager include directory, a sysroot the build did not pass to
+`--root-map` — records that root's absolute path. The path is
+length- and content-significant exactly as the earlier amendments describe: the
+`.debug_info` bridge records it, KR232's assembler hashes the whole assembly text
+into every `.L<hex>_` label and its `.debug_line` directives carry it, and KR216
+hashes the recorded names. A build can therefore pass `--source-root`, include an
+external SDK, and still produce objects and images that differ between two hosts
+while every check it runs passes. That is the divergence the policy exists to
+remove, so the policy has to fail when the caller forgot a root rather than
+succeed with a host path.
+
+### Decision
+
+- The `krc` compile stage is fail-closed in remap mode. A compile is in remap
+  mode when it passes `--source-root` or at least one `--root-map`; without
+  either it records exactly what it recorded before, absolute paths included.
+- Every path the compiler records is classified by
+  `frontend::classify_recorded_path`: `Relative` (not absolute, portable as it
+  stands), `Mapped` (absolute, under a map), `Rooted` (absolute, under
+  `--source-root`), or `Unmapped` (absolute, under neither). A remap-mode compile
+  that records an `Unmapped` path is refused before the object or the generated
+  assembly is written. Each refused path is named and the diagnostic tells the
+  caller to add `--root-map=<absolute directory>=<token>` for its root.
+- The rule is about what is recorded, not which files were opened. A relative
+  path is never refused, and a path under the source root or a map is rewritten
+  exactly as before. The classification runs at the points where the compiler
+  records a path: `SourceManager::recorded_file_name`, which the bridge, the
+  KR232 `.debug_line` directives and the definition-file part of the KR216 label
+  hash read — so a path introduced by `#line` is covered too — and the
+  caller-supplied translation-unit name where the KR216 label hash and the KR232
+  assembler record it. The driver sets that name to the input it already checks;
+  the facade applies the same rule to it so an embedding host cannot record an
+  uncovered absolute name. A header that contributes only declarations records
+  nothing and is not refused, and `-fsyntax-only` and `-E`, which record nothing,
+  are unaffected.
+- `--record-absolute-paths` is the explicit opt-out. In remap mode it records an
+  uncovered absolute path unchanged, as before the amendment, for a debugging
+  session that wants the physical location. It changes no rewrite, and it is a
+  compile-stage option: a build that wants it passes it to `krc` compile
+  invocations, not to `krc image` or `krld`.
+- The link stage keeps its rewrite-only behaviour: it maps and root-rewrites the
+  bridge records it merges but does not refuse a record it cannot make portable.
+  It may be given objects produced by a compiler or build that did not enforce
+  the policy, and normalising what the compile stage left alone is the reason the
+  link-time option exists at all. Compiling with the policy is what makes the
+  object host-independent; the link's job remains to make the image as portable
+  as the objects allow.
+- The compile stage's existing early refusal of an absolute command-line input
+  that no option covers is guarded by the same flag, so one opt-out governs both
+  the source inputs and the paths they include.
+- No object, section, symbol, `.debug_info` record or KDBG field changes, and
+  nothing that was portable before changes bytes.
+
+### Consequences
+
+- A build that forgot a `--root-map` for an external header root fails with the
+  path named instead of producing host-dependent objects. This completes the
+  multi-root policy: every absolute root a remap build reaches is either the
+  source root or a map.
+- A build that passed `--source-root` alone while including an absolute external
+  header tree must now either map that root — which makes the build
+  host-independent — or pass `--record-absolute-paths`, which restores the
+  previous host-dependent bytes. The build recipe that ships the staged runtimes
+  already maps its sysroot, so it is unaffected; a runtime source that started
+  including an unmapped absolute tree would stop the build instead of silently
+  making the shipped object host-dependent.
+- A relative-path build is unchanged, with or without the remap options: a
+  relative source and a relative `-I` record relative paths, which the policy
+  never refuses.
+- The link stage remains tolerant, so `krld --source-root` on objects compiled
+  without the options keeps working. A build that needs the guarantee obtains it
+  by compiling with the policy, not by relying on the link stage.
+
+### Alternatives considered
+
+- **Deterministic auto-tokenisation: map each unmapped absolute root to a stable
+  token in first-encounter order.** Rejected. It is an implicit mapping the
+  caller cannot see in the command line it reviews, which is the reason the
+  sysroot amendment already rejects an automatic sysroot map. The token's meaning
+  depends on the order in which roots appear in the recorded set, which depends
+  on the SDK's contents and the preprocessor's traversal rather than only on the
+  include search order: two hosts whose SDK copies differ in a header's presence
+  silently assign different tokens to different roots, which is the same class of
+  divergence this amendment exists to make loud. It also rewrites paths for every
+  remap build that currently keeps an absolute header path, changing recorded
+  bytes that a debugger session may rely on, with no opt-out less coarse than the
+  one this amendment needs anyway. And KDBG v1 still has no root table, so an
+  `external/1/...` record is no more resolvable by a debugger than an absolute
+  path.
+- **Refuse at link time instead of compile time.** Rejected: the bytes diverge
+  before a linker exists — the object's bridge and the KR232 hash already cover
+  the path — the link stage may legitimately be given objects compiled without
+  the policy, and its documented job is to normalise what it can. A link-time
+  refusal would break that use case while still not preventing the object-level
+  divergence.
+- **Warn rather than refuse.** Rejected: the object is already host-dependent
+  when the warning prints, and a warning in a large build log does not stop the
+  host-dependent artifact from being shipped.
+
