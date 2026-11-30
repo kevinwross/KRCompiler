@@ -217,7 +217,9 @@ That is the family gate (`kr232/scripts/check-family.ps1`). It runs, from
    `-Krc`/`-Krld` for a repository that has its own gate;
 3. `krcompiler`'s own suite with `-Fresh`, now that the VM binaries exist, with
    its row count asserted;
-4. the same for Release, into `<family>/build/family-prefix-release`;
+4. the same for Release, into `<family>/build/family-prefix-release`; the release
+   row's gate also verifies the release archive (§7.5), at the cost of the
+   packaging steps rather than a second build and suite;
 5. the Linux x64 wave in WSL, which starts before the Windows waves and runs
    underneath them.
 
@@ -454,12 +456,26 @@ binary, or on a `kr32.exe` copied without its DLL, unless `-AllowMissing`.
 ```powershell
 pwsh -File scripts\package.ps1 -Version 0.2.0 -Configuration windows-msvc-release
 # writes dist\krc-0.2.0-windows-x64.zip and dist\SHA256SUMS
-pwsh -File scripts\verify-release.ps1    # packages twice, compares, unpacks, compiles, links
+pwsh -File scripts\verify-release.ps1    # packages twice, compares, unpacks, compiles, links, runs
+pwsh -File scripts\verify-release.ps1 -SkipBuild   # reuse a release tree already built and tested
 ```
 
 The archive is deterministic (sorted entries, ZIP epoch), so two packages of one
 tree are byte-identical. `verify-release.ps1` is the check that a release has ever
-been opened.
+been opened: it packages twice, compares the SHA-256 of the two archives, checks
+`SHA256SUMS`, unpacks one, and then compiles, links and **runs** a fixture from
+the unpacked copy. The run needs a KR32 VM; the script takes `-Vm`, or
+`$env:KRC_KR32_VM`, or finds `vm/krc_kr32.exe`, `build/vm/`, then the sibling
+kr32 checkout's Debug and Release builds. A missing VM fails the check rather
+than leaving the program unexecuted.
+
+`gate-windows.ps1` runs this after the `-release` preset it has just built and
+tested, with `-SkipBuild`. That is the whole wiring cost: the gate does not build
+or test the release configuration a second time, so the step adds packaging,
+the two `cmake --install` runs, the byte comparison, the unpack, and one
+compile/link/run — about four seconds on CROSBY (measured 2026-11-30; a full
+standalone `verify-release.ps1` is about five minutes because it builds and tests
+the release tree twice).
 
 VM trees install their own pieces only if asked: `kr32` installs `kr32.exe` to
 `bin/` and `kr32-core` with headers; `kr16`, `kr232` and `kr216` install only
@@ -499,7 +515,12 @@ failure; every other row must be green.
 - Run **`krcompiler`'s** suite serially. Its test presets pin `"jobs": 1`, and
   with `"jobs": 4` the executed-image tests failed nondeterministically: four
   failures across five parallel runs, a different test each time, no diagnostic,
-  and no failure in any serial run of the same build.
+  and no failure in any serial run of the same build. The mechanism is a shared
+  test-output path: rows write fixed filenames into
+  `build/<preset>/stage/tests`, so two rows on one path remove and rewrite each
+  other's output. The duplicate paths found by the audit are fixed (see the
+  parallel-run trap in `AGENTS.local.md`); the presets stay at `jobs: 1` until the
+  Linux rows are measured at a higher count.
 - Do **not** run two rows' test suites at once. Two `ctest` processes overlap on
   the same `vm/krc_kr32.exe`, and a single one-in-889 failure appears that passes
   on re-run. Build rows concurrently if you like; test rows one at a time.
@@ -641,10 +662,20 @@ It copies a script to the host, fast-forward-pulls `kr232`, `krcompiler`, `krdbg
 `kr216`, and `kr32`, configures and builds the compiler with
 `linux-clang-debug`, installs it to `~/krc-debug` and puts that prefix on `PATH`,
 builds `kr232` with the kernel rows, builds `kr32`, points the compiler's executed
-rows at those binaries, then runs kr232's rows (13, asserted), the compiler's whole
-suite (1012), `krc_tests`, krdbg's ARM64 gate, and the krdbg fixture drift row. It
-ends with `ARM64 CHECKS: PASS` or throws. It requires all five checkouts to exist
-under `-Root` and the SSH alias to be configured.
+rows at those binaries, then runs kr232's rows (19, asserted), the compiler's whole
+suite, `krc_tests`, krdbg's ARM64 gate, and the krdbg fixture drift row. It ends
+with `ARM64 CHECKS: PASS` or throws. It requires all five checkouts to exist under
+`-Root` and the SSH alias to be configured.
+
+On success it appends one entry to `<family>/krcompiler/docs/arm64-test-log.md`
+in the format `docs/arm64-tester.md` §5 fixes — revision, date, preset, row
+counts, `krc_tests` assertions, the kr232/kr16/krdbg results, skipped rows, and
+what stayed unverified. The entry is left uncommitted for the session that tested
+the revision. A failed run appends nothing: the log holds tested revisions, and
+the exception names the failed suite. `-NoLog` prints the entry instead, and
+`-LogPath` writes it somewhere else. It cannot be exercised on a host without an
+ARM64 SSH target; the entry formatter is tested with `-SimulateOutput` (which
+requires `-NoLog` unless an explicit `-LogPath` is given).
 
 For a **clean** ARM64 run, delete the build trees on the host first — the script
 configures with `--fresh` for the consumers but reuses the compiler's directory, so
@@ -753,6 +784,32 @@ green. Today the single known exception is `kr216`'s `density_benchmark` (§8).
 - A change to compiler code, a test or a gate script runs `../kr232/scripts/check-family.ps1` before the batch is pushed; when ARM64 is in scope, `../kr232/scripts/check-arm64.ps1` runs as well. Record the result in `implementation.md` under `## Gate verification`.
 - **Both gates inspect the working tree, not git.** They build and test whatever is checked out, including uncommitted or unrelated dirty files, and neither compares the local HEAD with the remote. Run the gate on the revision you intend to publish, and treat a green gate on a dirty tree as evidence for that tree only.
 - The gate is local: there is no hosted runner. A pass on one host says nothing about another host's row.
+
+### 12.2 One-command pre-push
+
+`scripts/push.ps1` packages the rule above as a fail-closed command. Instead of
+`git push`, from the developer shell:
+
+```powershell
+pwsh -File scripts\push.ps1 -DryRun    # print the decision; run and push nothing
+pwsh -File scripts\push.ps1            # gate the batch, then push it
+```
+
+It classifies the commit range `upstream..HEAD` plus any uncommitted paths:
+
+- every path Markdown, under `docs/` or under `.agents/`, with `LICENSE` also
+  counted as documentation — the build policy's exemption applies and it pushes
+  without the gate;
+- anything else — the family gate runs on the working tree first, and a failing
+  or missing gate refuses the push with a sentence naming the reason;
+- a mid-merge tree, an unclassifiable range or an unknown gate path is refused
+  rather than pushed.
+
+It never passes `--no-verify` or a force flag. `-Base` names the change-set base
+for a branch with no upstream; `-Gate` names another gate script for a
+repository outside the default family layout. The script is a command rather than
+an installed git hook so it changes nothing about a clone that does not use it;
+using it is the policy, and `AGENTS.local.md` states it.
 
 
 - Policy and required tiers per change: `AGENTS.md` and `AGENTS.local.md` in each

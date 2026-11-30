@@ -17,6 +17,13 @@ documentation, you build it, run its tests on ARM64, append one entry to
 You never build work that exists only on another machine. The remote is the
 source of truth: if `origin` does not advertise it, it does not exist for you.
 
+A Windows-side session may run this protocol through
+`../kr232/scripts/check-arm64.ps1` instead: it pulls the same checkouts, runs the
+same suites over SSH, and appends the §5 entry itself on success (and nothing on
+failure). When that script is the tester, §4–§5 describe what it does rather than
+what you type; it leaves the log entry uncommitted for the session that asked for
+the run.
+
 ## 2. Polling
 
 Every 5 minutes, and immediately after finishing a job:

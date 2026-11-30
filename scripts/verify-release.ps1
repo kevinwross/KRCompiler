@@ -22,18 +22,47 @@
 .PARAMETER Configuration
     The preset to build. Defaults to windows-msvc-release.
 
+.PARAMETER SkipBuild
+    Package the tree that is already configured, built and tested. The release
+    gate passes this after it has gated `windows-msvc-release`, so the check adds
+    the archive and unpack steps rather than a second build and a second suite.
+
+.PARAMETER Vm
+    The KR32 VM that runs the unpacked image. Defaults to `vm/krc_kr32.exe`, the
+    legacy `build/vm/`, then the sibling kr32 checkout's Debug and Release builds,
+    and `$env:KRC_KR32_VM`. A missing VM is a failure: the packaged image has to
+    be executed, not only linked.
+
 .EXAMPLE
     ./scripts/verify-release.ps1
+.EXAMPLE
+    ./scripts/verify-release.ps1 -SkipBuild
 #>
 [CmdletBinding()]
 param(
     [string]$Version = '0.2.0',
-    [string]$Configuration = 'windows-msvc-release'
+    [string]$Configuration = 'windows-msvc-release',
+    [switch]$SkipBuild,
+    [string]$Vm = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+# package.ps1 calls bare cmake/ctest, so this script has to provide them the way
+# the gate scripts do. A Developer PowerShell already has both; a plain shell
+# gets the VS-bundled CMake, and a machine with neither stops before packaging
+# anything rather than failing mid-install.
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue) -or
+    -not (Get-Command ctest -ErrorAction SilentlyContinue)) {
+    $vsCMake = 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
+    if (Test-Path (Join-Path $vsCMake 'cmake.exe')) {
+        $env:Path = "$vsCMake;$env:Path"
+    } else {
+        throw 'cmake and ctest were not found on PATH; run from Developer PowerShell for VS 18, or put the Visual Studio CMake directory on PATH'
+    }
+}
 
 $work = Join-Path $root 'build/verify-release'
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
@@ -45,7 +74,7 @@ foreach ($target in @($first, $second)) {
     if (Test-Path (Join-Path $root 'dist')) { Remove-Item -Recurse -Force (Join-Path $root 'dist') }
     Write-Host "verify: package into $target"
     & pwsh -NoProfile -File (Join-Path $root 'scripts/package.ps1') `
-        -Version $Version -Configuration $Configuration
+        -Version $Version -Configuration $Configuration -SkipBuild:$SkipBuild
     if (-not $?) { throw "packaging into $target failed" }
     New-Item -ItemType Directory -Force $target | Out-Null
     Copy-Item (Join-Path $root 'dist/*') $target -Recurse -Force
@@ -108,5 +137,29 @@ if ($LASTEXITCODE -ne 0) { throw 'the packaged krc could not compile a fixture' 
 if ($LASTEXITCODE -ne 0) { throw 'the packaged krc image could not link a fixture' }
 if (-not (Test-Path $image)) { throw 'the packaged link produced no image' }
 Write-Host "verify: packaged compile and link produced $(Split-Path -Leaf $image)"
+
+# A linked image that was never executed is a file, not a program. The VM comes
+# from the same tree the tests use; the packaged tree cannot carry it, because the
+# VM is a target of the sibling kr32 repository.
+$vmPath = $Vm
+if (-not $vmPath -and $env:KRC_KR32_VM) { $vmPath = $env:KRC_KR32_VM }
+if (-not $vmPath) {
+    foreach ($candidate in @(
+            (Join-Path $root 'vm/krc_kr32.exe'),
+            (Join-Path $root 'build/vm/krc_kr32.exe'),
+            (Join-Path $root '../kr32/build/windows-msvc/Debug/kr32.exe'),
+            (Join-Path $root '../kr32/build/windows-msvc-release/Release/kr32.exe'))) {
+        if (Test-Path $candidate) { $vmPath = $candidate; break }
+    }
+}
+if (-not $vmPath -or -not (Test-Path $vmPath)) {
+    throw 'no KR32 VM found; pass -Vm, set KRC_KR32_VM, or put a copy in vm/krc_kr32.exe'
+}
+$runOutput = & $vmPath vm $image --max-steps 20000000 2>&1
+$runExit = $LASTEXITCODE
+if ($runExit -ne 7) {
+    throw "the unpacked image exited $runExit in the VM, expected 7`n$runOutput"
+}
+Write-Host "verify: unpacked image ran in $(Split-Path -Leaf $vmPath) and exited $runExit"
 
 Write-Host 'VERIFY RELEASE: PASS'

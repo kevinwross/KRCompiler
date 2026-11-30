@@ -72,8 +72,11 @@ foreach ($name in $presets) {
     Step "$name build" { & $cmake --build --preset $name --parallel $jobs }
     if (-not $script:ok) { continue }
     if (-not $SkipTests) {
-        # -j: the suite is 976 rows of short tests, and running them one at a time
-        # was the longest single step in the family matrix.
+        # ctest runs at the preset's `jobs: 1`. Its rows write fixed filenames
+        # into build/<preset>/stage/tests and two rows on one path remove and
+        # rewrite each other's output; the duplicate paths are fixed and audited
+        # (AGENTS.local.md's parallel-run trap), but the presets stay at one until
+        # the Linux rows are measured at a higher count.
         Step "$name ctest" { & $ctest --preset $name --output-on-failure --no-tests=error }
         if (-not $script:ok) { continue }
         # krc_tests is a binary, not a ctest row.
@@ -85,7 +88,23 @@ foreach ($name in $presets) {
             Write-Output "   FAIL: $name wrote no krc_tests at $unit"
             $failed = 1
         }
+        # The release row is the only one whose binaries ship, so it is also the
+        # row that proves the archive: package twice, compare the bytes, unpack one
+        # and run a fixture from it. -SkipBuild reuses the tree this loop just
+        # built and tested, so the added cost is packaging and a compile/link/run,
+        # not another build and another suite.
+        if ($script:ok -and $name -match '-release$') {
+            Step "$name verify-release" {
+                & pwsh -NoProfile -File (Join-Path $root 'scripts/verify-release.ps1') `
+                    -SkipBuild -Configuration $name
+            }
+        }
     }
+}
+
+if (-not $SkipTests -and -not @($presets | Where-Object { $_ -match '-release$' })) {
+    Write-Output ''
+    Write-Output '== release archive not verified: no -release preset in this run'
 }
 
 # The staged sysroot is what the install ships, and a header missing from it is
