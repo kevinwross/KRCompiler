@@ -877,6 +877,45 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Copy-assignment selection on KR232: an in-class and an out-of-line
+        # operator=, a base subobject, a member and array elements, self
+        # assignment and a by-value operand all run the user operator.
+        add_test(NAME krc_run_copy_assignment_selection_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_assignment_selection.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_copy_assignment_selection_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # An explicit member copy-initialiser copy-constructs the member through
+        # the hidden-pointer boundary on KR232; 42 only if every count holds.
+        add_test(NAME krc_run_member_copy_initializer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_copy_initializer.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_copy_initializer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The ADR 0068 dated amendment's indirect rows run on KR32 only. The
+        # indirect paths they exercise are broken on KR232 independently of the
+        # noexcept routing: `delete` through a virtual destructor slot does not
+        # reach the derived destructor (a probe that sets a global from it
+        # returns 2, not 11), and invoking a lambda through its function pointer
+        # traps at a null instruction. Both reproduce without this change and are
+        # recorded in implementation.md as pre-existing KR232 defects; the
+        # terminate contract itself is asserted on KR32 and at the IR level for
+        # both targets.
+
         # A goto out of a destructor scope or a catch handler runs those
         # cleanups on KR232 too; 42 only if every one happened.
         add_test(NAME krc_link_goto_cleanup_kr232
@@ -2628,6 +2667,53 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_copy_terminate_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # Copy-assignment selection: an in-class and an out-of-line operator=, a
+    # base subobject, a member and array elements, self assignment and a
+    # by-value operand each run the user-declared operator exactly once.
+    add_test(NAME krc_link_copy_assignment_selection
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_assignment_selection.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_assignment_selection_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # An explicit member copy-initialiser calls the member's copy constructor
+    # through the hidden-pointer record boundary.
+    add_test(NAME krc_link_member_copy_initializer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_copy_initializer.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_copy_initializer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # ADR 0068 dated amendment: a destructor reached through its virtual slot
+    # and a copy construction inside a lambda body reached through its function
+    # pointer are both non-throwing and terminate.
+    add_test(NAME krc_link_noexcept_virtual_destructor_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_virtual_destructor_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_virtual_destructor_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_noexcept_function_pointer_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_function_pointer_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_function_pointer_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # A record whose only special member is an in-class copy constructor is
     # non-trivial for a call (ADR 0066): the caller copies the parameter object
     # once, the copy recurses into nested members, the source is untouched, and
@@ -3184,6 +3270,46 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_noexcept_copy_terminate PROPERTIES
             DEPENDS krc_link_noexcept_copy_terminate)
+
+        # The virtual-destructor slot and the lambda body reached through its
+        # function pointer both terminate with 134 (ADR 0068 amendment).
+        add_test(NAME krc_run_noexcept_virtual_destructor_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_virtual_destructor_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_noexcept_virtual_destructor_terminate PROPERTIES
+            DEPENDS krc_link_noexcept_virtual_destructor_terminate)
+        add_test(NAME krc_run_noexcept_function_pointer_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_function_pointer_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_noexcept_function_pointer_terminate PROPERTIES
+            DEPENDS krc_link_noexcept_function_pointer_terminate)
+
+        # Copy-assignment selection: 42 only if every user operator ran exactly
+        # once through its own scenario.
+        add_test(NAME krc_run_copy_assignment_selection
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/copy_assignment_selection_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_copy_assignment_selection PROPERTIES
+            DEPENDS krc_link_copy_assignment_selection)
+
+        # The member copy-initialiser: one copy constructor, both destructors.
+        add_test(NAME krc_run_member_copy_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_copy_initializer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_member_copy_initializer PROPERTIES
+            DEPENDS krc_link_member_copy_initializer)
 
         # ADR 0066 copy detection: 42 only if the caller copy, the nested copy,
         # the untouched source and the once-destroyed callee object all hold.
@@ -7161,6 +7287,17 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_function_call.cpp
                 "-DEXPECT=use of deleted function"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    # `a = b` selects the class's deleted copy assignment operator, so it is
+    # ill-formed exactly as a call to a deleted copy constructor is. Code
+    # generation reports it, which is why the check compiles to an object.
+    add_test(NAME krc_cxx_deleted_copy_assignment
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_copy_assignment.cpp
+                -DOBJECT=${KRC_TEST_OUTPUT_DIR}/deleted_copy_assignment.kro
+                "-DEXPECT=call to deleted assignment operator"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_private_member_access

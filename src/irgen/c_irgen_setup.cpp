@@ -1689,6 +1689,7 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
         map_type(frontend_type->return_type), std::move(parameters),
         frontend_type->variadic);
     const bool is_constructor = method_name == class_name;
+    const bool is_assignment = method_name == "operator=";
     const auto parameter_count = frontend_type->parameters.size();
     const bool is_incdec = method_name == "operator++" ||
                            method_name == "operator--";
@@ -1748,6 +1749,16 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
         if (std::find(constructors.begin(), constructors.end(), function) ==
             constructors.end()) {
             constructors.push_back(function);
+        }
+    } else if (is_assignment) {
+        // An out-of-line `S& S::operator=(...)` definition supplies the body of
+        // the assignment selected by `a = b`; without this the class's own
+        // operator was invisible to the assignment path and the record was
+        // copied field by field.
+        auto& assignments = class_assignments_[record_name];
+        if (std::find(assignments.begin(), assignments.end(), function) ==
+            assignments.end()) {
+            assignments.push_back(function);
         }
     } else if (is_incdec) {
         class_incdec_[record_name].push_back(function);
@@ -1834,7 +1845,8 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                               "deleted") != member->labels.end();
                 if (!declared_name.empty() && !declared_name.starts_with("~") &&
                     !is_pure &&
-                    !(is_constructor && defaulted_or_deleted) &&
+                    !((is_constructor || declared_name == "operator=") &&
+                      defaulted_or_deleted) &&
                     methods.find(declared_key) == methods.end()) {
                     if (declared_type && declared_type->kind == frontend::TypeKind::Function) {
                         std::vector<ir::TypePtr> parameters;
@@ -1883,6 +1895,15 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                         class_methods_[record->tag][declared_key] = declaration;
                         if (is_constructor) {
                             class_constructors_[record->tag].push_back(declaration);
+                        } else if (declared_name == "operator=") {
+                            // A class-body declaration whose definition lives in
+                            // another translation unit must still be selectable by
+                            // `a = b`; the call resolves through the symbol.
+                            auto& assignments = class_assignments_[record->tag];
+                            if (std::find(assignments.begin(), assignments.end(),
+                                          declaration) == assignments.end()) {
+                                assignments.push_back(declaration);
+                            }
                         }
                         function_ast_types_[declaration] = declared_type;
                         function_source_names_[declaration] = declared_name;
@@ -2337,11 +2358,56 @@ ir::Function* CIRGen::select_assignment(const std::string& tag,
             !parameter.is_rvalue_reference) {
             return function;
         }
-        if (reference_mode == 0 && !parameter.is_reference) {
+        // A by-value assignment operator takes this very record, so the record
+        // argument travels through the ADR 0066 parameter-object boundary. An
+        // operator=(int) or operator=(const char*) is not a copy assignment and
+        // must not be selected for a record argument.
+        if (reference_mode == 0 && !parameter.is_reference &&
+            parameter.kind == frontend::TypeKind::Record &&
+            parameter.record && parameter.record->tag == tag) {
             return function;
         }
     }
     return nullptr;
+}
+
+bool CIRGen::assignment_is_deleted(const frontend::RecordInfo& record,
+                                   int reference_mode) const {
+    for (const auto& method : record.methods) {
+        if (method.name != "operator=" || !method.is_deleted || !method.type ||
+            method.type->kind != frontend::TypeKind::Function ||
+            method.type->parameters.empty() || !method.type->parameters.front()) {
+            continue;
+        }
+        const auto& parameter = *method.type->parameters.front();
+        if (reference_mode == 2 && parameter.is_rvalue_reference) {
+            return true;
+        }
+        if (reference_mode == 0 && !parameter.is_reference &&
+            parameter.kind == frontend::TypeKind::Record &&
+            parameter.record && parameter.record->tag == record.tag) {
+            return true;
+        }
+        if (reference_mode != 2 && parameter.is_reference &&
+            !parameter.is_rvalue_reference) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CIRGen::record_declares_reference_assignment(
+    const frontend::RecordInfo& record, bool rvalue) const {
+    return std::any_of(
+        record.methods.begin(), record.methods.end(),
+        [rvalue](const frontend::RecordMethod& method) {
+            return method.name == "operator=" && method.type &&
+                   method.type->kind == frontend::TypeKind::Function &&
+                   !method.type->parameters.empty() &&
+                   method.type->parameters.front() &&
+                   method.type->parameters.front()->is_reference &&
+                   method.type->parameters.front()->is_rvalue_reference == rvalue;
+        });
 }
 
 void CIRGen::collect_function(const frontend::AstNode& specifiers,

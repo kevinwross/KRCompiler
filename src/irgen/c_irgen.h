@@ -67,8 +67,21 @@ private:
     // other type is a converting constructor and is not selected here.
     [[nodiscard]] ir::Function* select_copy_constructor(
         const frontend::RecordInfo& record) const;
+    // The record's user-declared assignment operator selected for an lvalue
+    // (reference_mode 1), an rvalue (2), or a by-value record parameter (0). A
+    // mode-0 candidate is only accepted when its parameter is this very record
+    // by value, so `operator=(int)` is never called with a record argument.
     [[nodiscard]] ir::Function* select_assignment(const std::string& tag,
                                                   int reference_mode) const;
+    // Whether the record declares a *deleted* assignment operator matching
+    // `reference_mode`, which makes an assignment to it ill-formed.
+    [[nodiscard]] bool assignment_is_deleted(const frontend::RecordInfo& record,
+                                             int reference_mode) const;
+    // Whether the record declares any assignment operator taking an lvalue or an
+    // rvalue reference. A declaration that selects nothing is deleted, and its
+    // presence stops the by-value assignment operator from being chosen instead.
+    [[nodiscard]] bool record_declares_reference_assignment(
+        const frontend::RecordInfo& record, bool rvalue) const;
     void clone_inherited_methods();
     void generate_function(const frontend::AstNode& definition,
                            ir::Function* method_function = nullptr);
@@ -111,7 +124,17 @@ private:
     ir::Instruction* create_call_instruction(ir::Value* callee,
                                              std::vector<ir::Value*> arguments,
                                              ir::TypePtr result_type,
-                                             const std::string& name);
+                                             const std::string& name,
+                                             const ir::Function* noexcept_contract = nullptr);
+    // Copy-assigns `type`'s object at `destination` from the object at `source`.
+    // A user-declared assignment operator runs with the record-boundary argument
+    // lowering ADR 0066 provides; otherwise the implicit assignment recurses
+    // into bases, members and array elements, calling their own user assignment
+    // operators. `reference_mode` is 1 for an lvalue source (copy) and 2 for an
+    // rvalue source (move); a move request falls back to copy assignment. A
+    // declared-but-deleted assignment operator is diagnosed at `location`.
+    void emit_copy_assign(ir::Value* destination, ir::Value* source, ir::TypePtr type,
+                          int reference_mode, const frontend::SourceLocation& location);
     // Emits one argument whose parameter may be a hidden-pointer aggregate
     // (ADR 0066). For such a parameter it builds the parameter object in the
     // caller's frame: an lvalue argument is copy-constructed into it exactly

@@ -362,10 +362,94 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                 argument_list ? argument_list->children : empty_arguments;
             if (address.type->kind == ir::TypeKind::Struct) {
                 const auto record = ir_records_.find(address.type);
+                // `member(expression)` where the expression names an object of
+                // the member's own record type copy- or move-initialises the
+                // member from that object; it is not a one-argument converting
+                // constructor. Passing the record to a selected constructor's
+                // scalar parameter was the `call argument type mismatch` the IR
+                // verifier reported for `Outer(const Outer& o) : inner(o.inner)`.
+                // The front end does not analyse a member-initialiser's
+                // arguments, so the shape is measured by lowering the argument
+                // to an address once and reading its IR type, never by asking
+                // Sema to analyse an expression outside its scope.
+                const auto unwrap_source = [&](const frontend::AstNode& node) {
+                    const frontend::AstNode* source_node = &node;
+                    if (is_move_call(*source_node)) {
+                        const auto& move_arguments =
+                            source_node->children[1]->children;
+                        if (!move_arguments.empty() && move_arguments.front()) {
+                            source_node = move_arguments.front().get();
+                        }
+                    } else if (source_node->kind ==
+                                   frontend::AstKind::CastExpression &&
+                               source_node->children.size() > 1 &&
+                               source_node->children.front() &&
+                               source_node->children[1]) {
+                        const auto cast_type = sema_.type_from_type_name(
+                            *source_node->children.front());
+                        if (cast_type && cast_type->is_reference) {
+                            source_node = source_node->children[1].get();
+                        }
+                    }
+                    return source_node;
+                };
+                Expression probed;
+                bool probed_same_record = false;
+                if (record != ir_records_.end() && record->second &&
+                    argument_nodes.size() == 1 && argument_nodes.front()) {
+                    const frontend::AstNode* source_node =
+                        unwrap_source(*argument_nodes.front());
+                    const auto kind = source_node->kind;
+                    const bool addressable =
+                        kind == frontend::AstKind::Identifier ||
+                        kind == frontend::AstKind::MemberExpression ||
+                        kind == frontend::AstKind::SubscriptExpression ||
+                        kind == frontend::AstKind::CallExpression ||
+                        (kind == frontend::AstKind::UnaryExpression &&
+                         source_node->text == "*");
+                    if (addressable) {
+                        probed = emit_lvalue(*source_node);
+                        if (probed.value && probed.type) {
+                            const auto probed_record =
+                                ir_records_.find(probed.type);
+                            // Two distinct records can have identical layouts,
+                            // so the tag is the identity when both are known; the
+                            // structural test is the fallback for a record
+                            // outside the table.
+                            probed_same_record =
+                                probed.type->kind == ir::TypeKind::Struct &&
+                                (probed_record != ir_records_.end()
+                                     ? probed_record->second != nullptr &&
+                                           probed_record->second->tag ==
+                                               record->second->tag
+                                     : ir::same_type(probed.type,
+                                                     address.type));
+                        }
+                        if (probed_same_record) {
+                            emit_copy_construct(address.value, probed.value,
+                                                address.type);
+                            continue;
+                        }
+                    }
+                }
                 ir::Function* constructor = nullptr;
-                if (record != ir_records_.end()) {
-                    constructor =
-                        select_constructor(record->second->tag, argument_nodes.size());
+                int reference_mode = 0;
+                if (record != ir_records_.end() && record->second &&
+                    argument_nodes.size() == 1 && argument_nodes.front() &&
+                    is_move_call(*argument_nodes.front())) {
+                    // The argument's value category selects the move
+                    // constructor with the same rule an ordinary `T x(move(y))`
+                    // uses; a copy is the default.
+                    reference_mode = 2;
+                }
+                if (record != ir_records_.end() && record->second) {
+                    constructor = select_constructor(record->second->tag,
+                                                     argument_nodes.size(),
+                                                     reference_mode);
+                    if (!constructor) {
+                        constructor = select_constructor(record->second->tag,
+                                                         argument_nodes.size(), 0);
+                    }
                 }
                 if (!constructor) {
                     emit_zero_initializer(address.value, address.type);
@@ -376,12 +460,55 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                     if (!argument_nodes[index]) {
                         continue;
                     }
-                    auto argument = emit_by_value_argument(
-                        *argument_nodes[index],
-                        frontend_parameter_type(constructor, index),
+                    const auto declared_parameter =
+                        frontend_parameter_type(constructor, index);
+                    const bool reference_parameter =
+                        declared_parameter && declared_parameter->is_reference;
+                    const auto* parameter =
                         index + 1 < constructor->type->parameters.size()
                             ? constructor->type->parameters[index + 1]
-                            : nullptr);
+                            : nullptr;
+                    Expression argument;
+                    if (index == 0 && probed.value && probed.type) {
+                        // The argument was already lowered to an address to
+                        // measure its type; reuse that one evaluation.
+                        if (reference_parameter) {
+                            argument = probed;
+                        } else if (parameter &&
+                                   parameter->kind == ir::TypeKind::Pointer &&
+                                   parameter->element &&
+                                   (parameter->element->kind ==
+                                        ir::TypeKind::Struct ||
+                                    parameter->element->kind ==
+                                        ir::TypeKind::Union)) {
+                            // A hidden-pointer record parameter gets a
+                            // caller-built parameter object (ADR 0066).
+                            auto* parameter_object = builder_.create_alloca(
+                                probed.type, 0, "member.argument");
+                            emit_copy_construct(parameter_object, probed.value,
+                                                probed.type);
+                            argument.value = parameter_object;
+                            argument.type = parameter_object->type;
+                        } else {
+                            argument.value = builder_.create_load(
+                                probed.type, probed.value, false, 0,
+                                "member.argument.load");
+                            argument.type = probed.type;
+                        }
+                    } else if (reference_parameter) {
+                        // A reference parameter names the argument object, so it
+                        // binds the source's address through a `std::move` or a
+                        // `static_cast<T&&>` wrapper, exactly as the
+                        // variable-declaration path does.
+                        argument = emit_lvalue(
+                            *unwrap_source(*argument_nodes[index]));
+                    } else {
+                        argument = emit_by_value_argument(
+                            *argument_nodes[index], declared_parameter,
+                            index + 1 < constructor->type->parameters.size()
+                                ? constructor->type->parameters[index + 1]
+                                : nullptr);
+                    }
                     if (!argument.value) {
                         break;
                     }
@@ -1079,6 +1206,193 @@ void CIRGen::emit_copy(ir::Value* destination, ir::Value* source, ir::TypePtr ty
         return;
     }
     auto* value = builder_.create_load(type, source, false, 0, "copy.load");
+    builder_.create_store(value, destination);
+}
+
+void CIRGen::emit_copy_assign(ir::Value* destination, ir::Value* source,
+                              ir::TypePtr type, int reference_mode,
+                              const frontend::SourceLocation& location) {
+    if (!destination || !source || !type) {
+        return;
+    }
+    if (type->kind == ir::TypeKind::Array) {
+        for (std::uint64_t index = 0; index < type->count; ++index) {
+            auto* zero = module_->constant_int(int_type(), 0);
+            auto* element_index = module_->constant_int(
+                int_type(), static_cast<std::int64_t>(index));
+            auto* destination_element = builder_.create_gep(
+                type, destination, {zero, element_index}, false, "assign.dst");
+            destination_element->type =
+                module_->types().pointer_type(type->element);
+            auto* source_element = builder_.create_gep(
+                type, source, {zero, element_index}, false, "assign.src");
+            source_element->type =
+                module_->types().pointer_type(type->element);
+            emit_copy_assign(destination_element, source_element, type->element,
+                             reference_mode, location);
+        }
+        return;
+    }
+    if (type->kind == ir::TypeKind::Struct) {
+        const auto found = ir_records_.find(type);
+        const frontend::RecordInfo* record =
+            found == ir_records_.end() ? nullptr : found->second;
+        if (record) {
+            // A user-declared assignment operator runs for this object. An
+            // rvalue source prefers the move assignment and falls back to the
+            // copy assignment, which an rvalue can bind to; a by-value parameter
+            // takes a caller-built parameter object through the ADR 0066
+            // boundary. A declared reference assignment that selects nothing is
+            // deleted and must not be stepped over in favour of a by-value
+            // operator or the implicit copy.
+            const bool copy_declared =
+                record_declares_reference_assignment(*record, false);
+            const bool move_declared =
+                record_declares_reference_assignment(*record, true);
+            ir::Function* method = nullptr;
+            if (reference_mode == 2) {
+                method = select_assignment(record->tag, 2);
+                if (!method && !move_declared) {
+                    method = select_assignment(record->tag, 1);
+                }
+            } else {
+                method = select_assignment(record->tag, 1);
+            }
+            if (!method && !copy_declared && !move_declared) {
+                method = select_assignment(record->tag, 0);
+            }
+            if (method && method->type && method->type->parameters.size() > 1) {
+                auto* self = destination;
+                if (self->type != method->type->parameters[0]) {
+                    self = builder_.create(ir::Opcode::BitCast,
+                                           method->type->parameters[0], {self},
+                                           "assign.this");
+                }
+                ir::Value* argument = nullptr;
+                const auto declared = frontend_parameter_type(method, 0);
+                const bool reference_parameter =
+                    declared && declared->is_reference;
+                if (reference_parameter) {
+                    argument = source;
+                    if (argument->type != method->type->parameters[1]) {
+                        argument = builder_.create(
+                            ir::Opcode::BitCast, method->type->parameters[1],
+                            {argument}, "assign.source");
+                    }
+                } else {
+                    const bool hidden_pointer =
+                        method->type->parameters[1]->kind ==
+                            ir::TypeKind::Pointer &&
+                        method->type->parameters[1]->element &&
+                        (method->type->parameters[1]->element->kind ==
+                             ir::TypeKind::Struct ||
+                         method->type->parameters[1]->element->kind ==
+                             ir::TypeKind::Union);
+                    if (hidden_pointer) {
+                        // The caller builds the parameter object and
+                        // copy-constructs it from the source, so a nested user
+                        // copy constructor runs exactly once; the callee owns and
+                        // destroys the parameter object (ADR 0066).
+                        auto* parameter_object = builder_.create_alloca(
+                            type, 0, "assign.parameter");
+                        emit_copy_construct(parameter_object, source, type);
+                        argument = parameter_object;
+                        if (argument->type != method->type->parameters[1]) {
+                            argument = builder_.create(
+                                ir::Opcode::BitCast,
+                                method->type->parameters[1], {argument},
+                                "assign.parameter.pointer");
+                        }
+                    } else {
+                        argument = builder_.create_load(
+                            type, source, false, 0, "assign.value");
+                    }
+                }
+                create_call_instruction(method, {self, argument}, nullptr,
+                                        "assign.copy");
+                return;
+            }
+            // Nothing was selected. A declared-but-deleted assignment is
+            // diagnosed; a declaration IRGen never collected (a class defined
+            // inside a function is not collected here) falls back to the
+            // implicit member-wise assignment instead of being called deleted.
+            const bool copy_deleted = assignment_is_deleted(*record, 1);
+            const bool move_deleted = assignment_is_deleted(*record, 2);
+            const bool by_value_deleted = assignment_is_deleted(*record, 0);
+            const bool deleted =
+                by_value_deleted ||
+                (reference_mode == 2 ? (move_deleted || (!move_declared && copy_deleted))
+                                     : copy_deleted);
+            // A user-declared move assignment makes the implicit copy
+            // assignment deleted ([class.copy.assign]). The rule is only
+            // diagnosed when it is itself deleted or when the class's
+            // assignment operators were collected, so a class defined inside a
+            // function keeps its previous lowering rather than gaining a
+            // misleading diagnostic.
+            const bool implicitly_deleted =
+                reference_mode != 2 && move_declared && !copy_declared &&
+                (move_deleted ||
+                 class_assignments_.find(record->tag) != class_assignments_.end());
+            if (deleted || implicitly_deleted) {
+                error(location, "call to deleted assignment operator '" +
+                                    record->tag + "::operator='");
+                return;
+            }
+            // The implicit assignment assigns the base subobject first, then
+            // every member; a member with its own user assignment operator gets
+            // it called. `field_offset` is where the record's own members
+            // begin, so the base begins at the first field before them.
+            std::size_t field_offset = 0;
+            ir::Value* base_destination = destination;
+            ir::Value* base_source = source;
+            if (record->base && record->base->kind == frontend::TypeKind::Record &&
+                record->base->record) {
+                field_offset = type->fields.size() - record->members.size();
+                const std::size_t base_fields =
+                    type->base_type ? type->base_type->fields.size() : 0;
+                const std::size_t base_start =
+                    field_offset >= base_fields ? field_offset - base_fields : 0;
+                if (base_start != 0 && base_start < type->fields.size()) {
+                    auto* zero = module_->constant_int(int_type(), 0);
+                    auto* member_index = module_->constant_int(
+                        int_type(), static_cast<std::int64_t>(base_start));
+                    base_destination = builder_.create_gep(
+                        type, destination, {zero, member_index}, false,
+                        "assign.base.dst");
+                    base_destination->type = module_->types().pointer_type(
+                        type->fields[base_start]);
+                    base_source = builder_.create_gep(
+                        type, source, {zero, member_index}, false,
+                        "assign.base.src");
+                    base_source->type = module_->types().pointer_type(
+                        type->fields[base_start]);
+                }
+                if (type->base_type) {
+                    emit_copy_assign(base_destination, base_source,
+                                     type->base_type, reference_mode, location);
+                }
+            }
+            for (std::size_t index = field_offset; index < type->fields.size();
+                 ++index) {
+                auto* zero = module_->constant_int(int_type(), 0);
+                auto* member_index = module_->constant_int(
+                    int_type(), static_cast<std::int64_t>(index));
+                auto* destination_member = builder_.create_gep(
+                    type, destination, {zero, member_index}, false,
+                    "assign.dst");
+                destination_member->type =
+                    module_->types().pointer_type(type->fields[index]);
+                auto* source_member = builder_.create_gep(
+                    type, source, {zero, member_index}, false, "assign.src");
+                source_member->type =
+                    module_->types().pointer_type(type->fields[index]);
+                emit_copy_assign(destination_member, source_member,
+                                 type->fields[index], reference_mode, location);
+            }
+            return;
+        }
+    }
+    auto* value = builder_.create_load(type, source, false, 0, "assign.load");
     builder_.create_store(value, destination);
 }
 
@@ -4031,6 +4345,20 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
         catch_exit_pads_.clear();
         catch_copy_pads_.clear();
         catch_handlers_.clear();
+        // The lambda body is a separate IR function, so its destructor and copy
+        // constructor calls must route to its own terminate pad, not the pad of
+        // the function that is lowering the expression (ADR 0068 amendment: a
+        // body built while another function's scope is live used to have no
+        // pad). Save the wrapping function's noexcept state and build the
+        // lambda's, which is emitted by emit_noexcept_pad below.
+        const auto previous_noexcept_function = noexcept_pad_function_;
+        auto* previous_noexcept_pad = noexcept_pad_;
+        auto* previous_landing = current_landing_pad_;
+        const bool previous_unwinding = unwinding_cleanup_;
+        noexcept_pad_function_ = function;
+        noexcept_pad_ = nullptr;
+        current_landing_pad_ = nullptr;
+        unwinding_cleanup_ = false;
         auto* closure_address = builder_.create_alloca(
             module_->types().pointer_type(closure_type), 0, "__closure.addr");
         builder_.create_store(function->parameters[0].get(), closure_address);
@@ -4108,6 +4436,11 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
                     module_->constant_undef(function_type->return_type));
             }
         }
+        emit_noexcept_pad();
+        noexcept_pad_function_ = previous_noexcept_function;
+        noexcept_pad_ = previous_noexcept_pad;
+        current_landing_pad_ = previous_landing;
+        unwinding_cleanup_ = previous_unwinding;
         scopes_ = std::move(previous_scopes);
         catch_exit_pads_ = std::move(previous_catch_exit_pads);
         catch_copy_pads_ = std::move(previous_catch_copy_pads);
@@ -4223,6 +4556,16 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
     catch_exit_pads_.clear();
     catch_copy_pads_.clear();
     catch_handlers_.clear();
+    // As in the capturing-lambda path: the body is a separate IR function and
+    // gets its own terminate pad (ADR 0068 amendment).
+    const auto previous_noexcept_function = noexcept_pad_function_;
+    auto* previous_noexcept_pad = noexcept_pad_;
+    auto* previous_landing = current_landing_pad_;
+    const bool previous_unwinding = unwinding_cleanup_;
+    noexcept_pad_function_ = function;
+    noexcept_pad_ = nullptr;
+    current_landing_pad_ = nullptr;
+    unwinding_cleanup_ = false;
     for (std::size_t index = 0; index < function->parameters.size(); ++index) {
         const auto& parameter = function->parameters[index];
         auto* address = builder_.create_alloca(parameter->type, 0,
@@ -4234,6 +4577,11 @@ CIRGen::Expression CIRGen::emit_lambda(const frontend::AstNode& expression) {
     if (!builder_.insert_block()->terminated()) {
         builder_.create_ret(module_->constant_int(ir_function_type->return_type, 0));
     }
+    emit_noexcept_pad();
+    noexcept_pad_function_ = previous_noexcept_function;
+    noexcept_pad_ = previous_noexcept_pad;
+    current_landing_pad_ = previous_landing;
+    unwinding_cleanup_ = previous_unwinding;
     scopes_ = std::move(previous_scopes);
     catch_exit_pads_ = std::move(previous_catch_exit_pads);
     catch_copy_pads_ = std::move(previous_catch_copy_pads);

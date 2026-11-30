@@ -2280,3 +2280,191 @@ int main() {
     CHECK(text.find("call void @Item_ctor_0_value") != std::string::npos);
     CHECK(text.find("to ptr<i16>") == std::string::npos);
 }
+
+TEST_CASE("An out-of-line assignment operator is called for a record assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S& operator=(const S& other);
+};
+S& S::operator=(const S& other) {
+    value = other.value + 1;
+    return *this;
+}
+int main() {
+    S first;
+    S second;
+    first = second;
+    return first.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The out-of-line definition used to be invisible to the assignment path,
+    // which copied the record field by field instead of calling the operator.
+    CHECK(call_to(*generated.module, "S_op_eq") != nullptr);
+}
+
+TEST_CASE("The implicit assignment recurses into a member's assignment operator") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() : value(0) {}
+    Inner& operator=(const Inner& other) {
+        value = other.value + 1;
+        return *this;
+    }
+};
+struct Outer {
+    Inner inner;
+};
+int main() {
+    Outer first;
+    Outer second;
+    first = second;
+    return first.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Outer declares no operator= of its own: the implicit member-wise
+    // assignment must call the member's user operator, not copy its fields.
+    CHECK(call_to(*generated.module, "Inner_op_eq_lvalue") != nullptr);
+}
+
+TEST_CASE("A by-value assignment operator takes a caller-built parameter object") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S(const S& other) : value(other.value) {}
+    S& operator=(S other) {
+        value = other.value;
+        return *this;
+    }
+};
+int main() {
+    S first;
+    S second;
+    first = second;
+    return first.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The by-value record operand travels as a caller-built parameter object
+    // through the ADR 0066 hidden-pointer boundary.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("S_op_eq_value") != std::string::npos);
+}
+
+TEST_CASE("A deleted copy assignment is diagnosed") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S& operator=(const S& other) = delete;
+};
+int main() {
+    S first;
+    S second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // The deleted operator is the one assignment selects, so the assignment is
+    // ill-formed instead of silently copying the record's fields.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("An explicit member copy-initialiser calls the copy constructor through the hidden pointer") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() : value(1) {}
+    Inner(const Inner& other) : value(other.value + 100) {}
+};
+struct Outer {
+    Inner inner;
+    Outer() {}
+    Outer(const Outer& other) : inner(other.inner) {}
+};
+int main() {
+    Outer source;
+    Outer copy(source);
+    return copy.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The member initialiser is copy-initialisation of `inner` from
+    // `other.inner`, so the copy constructor receives the source object's
+    // address. It used to receive a record value where the hidden pointer
+    // belonged, which the verifier rejected.
+    CHECK(invoke_to(*generated.module, "Inner_ctor_1_lvalue") != nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("argument.copy") == std::string::npos);
+}
+
+TEST_CASE("A virtual destructor call through its slot invokes the terminate pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual ~Base() {}
+};
+struct Derived : Base {
+    ~Derived() {}
+};
+int main() {
+    Base* object = new Derived();
+    delete object;
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The deleting-destructor slot's target is the static type's destructor,
+    // which is implicitly non-throwing, so the indirect call gets a terminate
+    // landing pad (ADR 0068 dated amendment).
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("delete.dtor.ptr") != std::string::npos);
+}
+
+TEST_CASE("A copy construction inside a lambda body called through a function pointer terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Bomb {
+    int value;
+    Bomb() : value(1) {}
+    Bomb(const Bomb& other) : value(other.value) {}
+};
+int main() {
+    auto build = []() {
+        Bomb source;
+        Bomb copy(source);
+        return copy.value;
+    };
+    return build();
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The lambda body is its own IR function: its copy-constructor call must
+    // route into that function's terminate pad, not stay a plain call because
+    // the wrapping function owns the noexcept state (ADR 0068 amendment).
+    const auto* pad = block_named(*generated.module, "__lambda_0", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    CHECK(invoke_to(*generated.module, "Bomb_ctor_1_lvalue") != nullptr);
+}

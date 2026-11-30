@@ -640,8 +640,12 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                                     destructor->type->parameters[0], {self},
                                     "delete.dtor.this");
                             }
+                            // The slot's target is the static type's virtual
+                            // destructor, so the call is non-throwing when that
+                            // destructor is: the noexcept contract travels
+                            // through the slot (ADR 0068 amendment).
                             create_call_instruction(callee, {self}, nullptr,
-                                                 "delete.dtor");
+                                                 "delete.dtor", destructor);
                         }
                     }
                     const auto delete_methods =
@@ -788,8 +792,10 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                         ir::Opcode::BitCast,
                         module_->types().pointer_type(destructor->type),
                         {function}, "delete.vfn.ptr");
+                    // The `delete[]` slot has the same static destructor
+                    // contract as a single-object delete.
                     create_call_instruction(callee, {self}, nullptr,
-                                         "delete.vdtor");
+                                         "delete.vdtor", destructor);
                 } else {
                     create_call_instruction(destructor, {self}, nullptr,
                                          "delete.dtor");
@@ -1349,6 +1355,10 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
             }
         }
     }
+    // The right operand is evaluated at most once. The record-assignment block
+    // below evaluates it itself (as an address when it has one); every other
+    // path reads the value from here.
+    Expression right;
     if (address.type && address.type->kind == ir::TypeKind::Struct &&
         expression.text == "=") {
         const auto record = ir_records_.find(address.type);
@@ -1366,8 +1376,29 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
                     reference_mode = 2;
                 }
             }
-            auto* method = select_assignment(record->second->tag, reference_mode);
-            if (method) {
+            // A user-declared assignment operator is selected first: an rvalue
+            // prefers the move assignment and may fall back to the copy
+            // assignment, an lvalue selects the copy assignment, and a by-value
+            // parameter falls through to the ADR 0066 parameter-object boundary.
+            // A declared reference assignment that selects nothing is deleted;
+            // the implicit assignment path diagnoses it.
+            const bool copy_declared =
+                record_declares_reference_assignment(*record->second, false);
+            const bool move_declared =
+                record_declares_reference_assignment(*record->second, true);
+            ir::Function* method = nullptr;
+            if (reference_mode == 2) {
+                method = select_assignment(record->second->tag, 2);
+                if (!method && !move_declared) {
+                    method = select_assignment(record->second->tag, 1);
+                }
+            } else {
+                method = select_assignment(record->second->tag, 1);
+            }
+            if (!method && !copy_declared && !move_declared) {
+                method = select_assignment(record->second->tag, 0);
+            }
+            if (method && method->type && method->type->parameters.size() > 1) {
                 const frontend::AstNode* source_node = expression.children[1].get();
                 if (is_move_call(*source_node)) {
                     const auto& arguments = source_node->children[1]->children;
@@ -1381,8 +1412,7 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
                 Expression source;
                 const auto declared_parameter =
                     frontend_parameter_type(method, 0);
-                if (declared_parameter && !declared_parameter->is_reference &&
-                    method->type->parameters.size() > 1) {
+                if (declared_parameter && !declared_parameter->is_reference) {
                     source = emit_by_value_argument(
                         *source_node, declared_parameter,
                         method->type->parameters[1]);
@@ -1409,25 +1439,51 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
                     return {nullptr, module_->types().void_type()};
                 }
             }
+            // No user assignment operator runs: the implicit member-wise
+            // assignment assigns the base subobject and every member, recursing
+            // into a member or array element that declares its own assignment
+            // operator. A deleted (or implicitly deleted) assignment is
+            // diagnosed there instead of silently copying fields.
+            auto source = emit_lvalue(*expression.children[1]);
+            if (source.value && source.type &&
+                source.type->kind == ir::TypeKind::Struct) {
+                emit_copy_assign(address.value, source.value, address.type,
+                                 reference_mode, expression.location);
+                return {address.value, address.type};
+            }
+            right = emit_expression(*expression.children[1]);
+            if (right.value && right.type &&
+                right.type->kind == ir::TypeKind::Struct) {
+                // A record value in this IR is its address. A result that
+                // already is one (a reference-returning operator= or a nested
+                // implicit assignment) is the source object; anything else has
+                // no address and is materialised into a temporary first.
+                ir::Value* source_address = nullptr;
+                if (right.value->type &&
+                    right.value->type->kind == ir::TypeKind::Pointer &&
+                    right.value->type->element &&
+                    ir::same_type(right.value->type->element, address.type)) {
+                    source_address = right.value;
+                } else {
+                    auto* storage = builder_.create_alloca(right.type, 0,
+                                                           "assign.temp");
+                    builder_.create_store(right.value, storage);
+                    source_address = storage;
+                }
+                emit_copy_assign(address.value, source_address, address.type,
+                                 reference_mode, expression.location);
+                return {address.value, address.type};
+            }
         }
     }
-    if (address.type && address.type->kind == ir::TypeKind::Struct &&
-        expression.text == "=") {
-        auto source = emit_lvalue(*expression.children[1]);
-        if (source.value && source.type && source.type->kind == ir::TypeKind::Struct) {
-            emit_copy(address.value, source.value, address.type);
-            return {address.value, address.type};
-        }
-    }
-    auto right = emit_expression(*expression.children[1]);
+
     if (!right.value) {
-        return {};
+        right = emit_expression(*expression.children[1]);
+        if (!right.value) {
+            return {};
+        }
     }
-    if (address.type && address.type->kind == ir::TypeKind::Struct && expression.text == "=" &&
-        right.type && right.type->kind == ir::TypeKind::Struct) {
-        emit_copy(address.value, right.value, address.type);
-        return {address.value, address.type};
-    }
+
     if (address.bit_field) {
         auto* converted = promote(right.value, right.type, address.type);
         auto* old = builder_.create_load(address.type, address.value,
@@ -3926,7 +3982,8 @@ ir::Function* CIRGen::ensure_runtime_function(std::string_view name, ir::TypePtr
 ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
                                                  std::vector<ir::Value*> arguments,
                                                  ir::TypePtr result_type,
-                                                 const std::string& name) {
+                                                 const std::string& name,
+                                                 const ir::Function* noexcept_contract) {
     // Last-resort conversion for a by-value aggregate argument whose parameter
     // is a hidden pointer: the paths that know the argument's address build the
     // parameter object before they get here (ADR 0066). A record value that
@@ -3964,14 +4021,21 @@ ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
     // parameter's copy keeps its catch.copy.pad: that pad must end the catch the
     // handler had begun before it terminates, which the shared pad does not.
     ir::BasicBlock* landing = current_landing_pad_;
-    if (callee && callee->kind == ir::ValueKind::Function && current_function_ &&
-        profile_.has_eh && exceptions_enabled_ &&
+    if (current_function_ && profile_.has_eh && exceptions_enabled_ &&
         current_function_ == noexcept_pad_function_) {
-        const auto* callee_function = static_cast<const ir::Function*>(callee);
+        // A direct call knows its callee. An indirect call can name the contract
+        // it dispatches through: `delete p` through a virtual destructor slot
+        // proves its target is a destructor of the static type, and a virtual
+        // destructor's noexcept specification is inherited by every override, so
+        // the indirect call is non-throwing on the same terms as a direct one.
+        const auto* contract =
+            callee && callee->kind == ir::ValueKind::Function
+                ? static_cast<const ir::Function*>(callee)
+                : noexcept_contract;
         const bool non_throwing =
-            noexcept_functions_.count(callee_function) != 0 ||
-            (unwinding_cleanup_ &&
-             destructor_functions_.count(callee_function) != 0);
+            (contract != nullptr && noexcept_functions_.count(contract) != 0) ||
+            (contract != nullptr && unwinding_cleanup_ &&
+             destructor_functions_.count(contract) != 0);
         bool inside_catch_copy_pad = false;
         if (non_throwing) {
             for (const auto& pad : catch_copy_pads_) {
