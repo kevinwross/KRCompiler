@@ -3507,7 +3507,12 @@ bool CIRGen::fold_scalar_to_integer(const frontend::AstNode& expression,
     }
     std::int64_t folded = 0;
     bool constant = false;
-    if (sema_.evaluate_constant_expression(expression, folded)) {
+    // Sema evaluates in `long long`, which is a distinct type from `int64_t`
+    // on Linux (long); pass the exact type rather than relying on MSVC's
+    // alias, where the second compiler rejects the reference binding.
+    long long sema_folded = 0;
+    if (sema_.evaluate_constant_expression(expression, sema_folded)) {
+        folded = static_cast<std::int64_t>(sema_folded);
         constant = true;
     } else if (const auto floating = evaluate_float_constant(expression)) {
         // C11 6.3.1.4: a finite value in the integer type's range converts by
