@@ -55,7 +55,7 @@ sibling project did, and §5 explains why its order was right for it and wrong h
 | The CLI contract names `-O0`/`-O1`. | `plan.md` §15.1 line 1227: `-g -O0 -O1`. |
 | The four levels are parsed and listed, `-O1` is the default, and `-O1` output is byte-identical to a build with no flag. `-O2` adds inlining, promotion of named locals and a second text fixed point; `-Os` is the size tier of §14. | `src/tools/krc/main.cpp` option table; `cmake/CheckLevelIdentity.cmake` and the `krc_optimization_levels` test assert the identity, the determinism of `-O1`/`-O2`/`-Os`, and that `-O0` differs. |
 | The `-O1` pass list is specified in the plan. | `plan.md` §8.8 line 645: "mem2reg, constant folding, dead code elimination, common subexpression elimination, copy propagation, CFG simplification, branch folding, peepholes, graph-colouring register allocation. No inlining, LTO, loop-invariant code motion, or vectorisation in v1." |
-| Of that list, most of it now exists. At `-O1`: constant folding, local CSE (E2), dead code elimination (E3), single-block alloca promotion (E4), empty-block elimination (E5), cross-block promotion with `phi` (E6), a register allocator over values whose live range is one block, and the branch-to-next-label peephole (P2). There is still no pass manager — the driver calls each pass in order — and no machine IR. | `src/ir/passes.cpp` (`constant_folding`, `copy_propagation`, `alloca_promotion`, `empty_block_elimination`, `dead_code_elimination`, `fold_identity_casts`), `src/ir/mem2reg.cpp` (`promote_cross_block_allocas`, `split_critical_edges`), `src/backend/register_allocator.cpp` (`keep_local_allocations`), `src/backend/peephole.cpp` (`remove_redundant_jumps`). The driver runs them and re-verifies the module afterwards. |
+| Of that list, most of it now exists. At `-O1`: constant folding, local CSE (E2), dead code elimination (E3), single-block alloca promotion (E4), empty-block elimination (E5), cross-block promotion with `phi` (E6), redundant-load elimination (E8: cross-block store-to-load forwarding on the frame-per-value targets and dead-load removal everywhere), a register allocator over values whose live range is one block, and the branch-to-next-label peephole (P2). There is still no pass manager — the driver calls each pass in order — and no machine IR. | `src/ir/passes.cpp` (`constant_folding`, `copy_propagation`, `alloca_promotion`, `empty_block_elimination`, `dead_code_elimination`, `fold_identity_casts`, `eliminate_redundant_loads`), `src/ir/mem2reg.cpp` (`promote_cross_block_allocas`, `split_critical_edges`), `src/backend/register_allocator.cpp` (`keep_local_allocations`), `src/backend/peephole.cpp` (`remove_redundant_jumps`). The driver runs them and re-verifies the module afterwards. |
 | Both backends emit **text** instruction by instruction, appending to a `std::string`. | `Kr32Backend::emit_function`/`emit_instruction` (`kr32_backend.cpp:958`, `:1155`); `kr16_backend.cpp` has the same shape. |
 | Every IR value with a type gets its own frame slot, unconditionally. | `kr32_backend.cpp:296-305`: `layout.slots.emplace(instruction.get(), offset)` for every non-void result. |
 | So every IR instruction costs a store, and every operand use costs a load. | §3 measurement: 3.74 machine instructions per IR instruction. |
@@ -228,6 +228,53 @@ The cost that arrives with it is visible in the same measurement: `MOV` rises fr
 **5,727** at `-O1`, a quarter of all instructions, which is the shuffling a machine IR with
 coalescing would also attack. So R1 is not only "more values in registers"; it is the representation
 in which both the traffic and the moves are decided together.
+
+### 3.6 E8: alloca load elimination
+
+Measured on the 26 files under `tests/corpus/extracted` and each target's own runtime source at
+every level, with `--dump-stats` for the IR count and `krc -S` for the assembly count. Text bytes
+are the sum of the KRO object's `text` sections from `krc -c --emit-object` ([docs/object.md](object.md)).
+`-O0` is byte-identical on every row: the pass runs from `-O1` only.
+
+**Corpus, 26 files (each target's rejects excluded):**
+
+| | KR32 | KR16 | KR216 | KR232 |
+|---|---:|---:|---:|---:|
+| IR instructions, `-O1` | 4,324 → **4,285** (−39) | 4,196 → **4,019** (−177) | 4,306 → **4,118** (−188) | 4,252 → **4,064** (−188) |
+| text bytes, `-O1` | 40,364 → **40,240** (−124) | 32,186 → **30,850** (−1,336) | 37,649 → **36,225** (−1,424) | 37,234 → **36,672** (−562) |
+| text bytes, `-O2` | 35,768 → 35,916 (**+148**) | 30,316 → **29,278** (−1,038) | 37,561 → **36,173** (−1,388) | 37,160 → **36,598** (−562) |
+| text bytes, `-Os` | 35,768 → 35,916 (**+148**) | 26,912 → **26,048** (−864) | 37,561 → **36,173** (−1,388) | 37,160 → **36,598** (−562) |
+
+**Runtime source:**
+
+| | KR32 `libc.c` | KR16 `libc.c` | KR216 `libc.c` | KR232 `libc_full.c` |
+|---|---:|---:|---:|---:|
+| IR instructions, `-O1` | 8,962 → **8,856** (−106) | 2,678 → **2,549** (−129) | 3,331 → **3,294** (−37) | 9,330 → **9,034** (−296) |
+| text bytes, `-O1` | 89,916 → **88,800** (−1,116) | 17,834 → **16,896** (−938) | 32,348 → **32,059** (−289) | 86,620 → **83,785** (−2,835) |
+| text bytes, `-O2` | 82,412 → **81,612** (−800) | 17,146 → **16,224** (−922) | 32,328 → **32,051** (−277) | 86,477 → **83,642** (−2,835) |
+| text bytes, `-Os` | 82,412 → **81,612** (−800) | 15,738 → **14,840** (−898) | 32,328 → **32,051** (−277) | 86,477 → **83,642** (−2,835) |
+
+**Per-file growth, named rather than hidden.** No KR16 or KR216 file grows at any level and no
+runtime row grows anywhere. KR32's forwarding is gated because a broad forward grows text there,
+but the gate is not perfect: `floats.c` grows 36 bytes at `-O1` (IR +3, `MOV` count changes with the
+allocator), and at `-O2`/`-Os` five files grow — `balanced-tree.cpp` +72, `floats.c` +44,
+`binarytree.c` +36, `FileOpen.cpp` +28 and `functions.c` 0 text with IR +1 — for **+180 bytes of
+corpus text against the runtime's −800**. On KR232 the measured corpus grows two files,
+`balanced-tree.cpp` +20 and `lambdas.cpp` +3, both from the one-word value-slot layout changing
+when the pass removes instructions. Those deltas are recorded rather than claimed away: the
+"regresses no file" rule of §9 is met on the frame-per-value targets' runtimes and on the whole of
+KR16 and KR216, and missed by the small KR32/KR232 corpus files above. A follow-up would replace
+the KR32 gate with the machine-value model §7's R1 describes; the exact KR32 effect cannot be
+predicted from IR because the allocator's single-block filter is what decides it.
+
+Reproduction, from the repository root with a configured Windows debug build:
+
+```powershell
+$krc = "build\windows-msvc-debug\host\bin\Debug\krc.exe"
+foreach ($level in "-O1", "-O2", "-Os") {
+  & $krc --dump-stats --target=kr32 $level tests\corpus\extracted\tier1\binarytree.c
+}
+```
 
 ---
 
@@ -419,6 +466,7 @@ Ordered as the work should land. "Metric" is what the corpus table (§11) must s
 | R1 | Machine IR + allocation ([ADR 0051](decisions/0051-allocate-on-machine-form.md), proposed) | backend | frame traffic for temporaries | machine IR exists; liveness correct at EH edges | allocate across a call without a save; ignore ABI-fixed registers | instruction count, frame bytes. **Measured payoff: 18 instructions corpus-wide at `-O1` from widening the filter (36,135 → 36,117), against a plan-based ceiling of 356 — the ceiling counts values the filter and the colouring also reject. Planned ceiling: 356 of 4,489 instructions at `-O1` (7%) and 1,968 of 5,474 at `-O0` (35%, not available — ADR 0049 keeps `-O0` slots). The 35.8% memory share in §3.5 is mostly address-taken objects, not allocatable temporaries** |
 | P1 | Slot forwarding (label-aware) | text | `STORE`/`LOAD` of one slot | nothing branches to the intervening label | fold across a branch target | instruction count |
 | P2 | Redundant jump | text | `JMP` to the next label | target is the following instruction | remove a jump that a descriptor names | instruction count |
+| E8 | Alloca load elimination | IR | redundant loads from a non-escaping slot | one store reaches the load and the slot is definitely initialized, or the load has no users | forward through an escaping address or a volatile access | instruction count |
 
 E5 has landed and is the largest single-pass win since S3: an empty block is a branch per `if`
 statement, and IRGen leaves one behind after most of them. `kr32/libc.c` falls from 10,476 to 10,131
@@ -426,7 +474,20 @@ IR instructions and the corpus at `-O1` by 280 (KR32) and 88 (KR16). `phi` lower
 both backends, so E6 is reduced to the promotion pass itself plus the edge splitting its copies
 require.
 
-`docs/ir.md` freezes the instruction set; none of E1–E7 needs a new opcode, so **no IR ADR is
+**E8 has landed.** It replaces the old `forward_alloca_loads` (one block, or one store in the
+entry block) with a pass that forwards a load across the CFG when exactly one store reaches it and
+the slot is definitely initialized on every path into it, and that also removes a load whose result
+nothing uses — the case §6 item 3 already named and E3 never implemented. At `-O1` over the 26-file
+corpus it removes 39 (KR32), 177 (KR16), 188 (KR216) and 188 (KR232) IR instructions; on the
+runtime sources it removes 106, 129, 37 and 296. Forwarding is target-gated: on KR32, the one
+register-allocating backend, a forward widens a value's live range past its register-allocation
+window and measured a text *growth*, so KR32 forwards only a value readable from a register where
+the load stands, while the frame-per-value backends forward everywhere the dataflow permits. **E7
+was measured three times now — 6 instructions corpus-wide when built in 2026-11, and again for this
+decision — and remains below E8's win, so E8 is the row that landed and E7 stays
+measured-and-declined.**
+
+`docs/ir.md` freezes the instruction set; none of E1–E8 needs a new opcode, so **no IR ADR is
 required**. E6 needs `phi` lowering, which the IR already models and both backends now
 implement — that is completing the frozen contract, not changing it.
 

@@ -137,12 +137,51 @@ enum class InlinePolicy {
 // merging cannot move a reported line forward.
 [[nodiscard]] PassChange copy_propagation(Module& module);
 
-// Forwards a load from a non-escaping alloca to the value most recently stored
-// there. The alloca and its stores stay in place, so a recorded `<variable>.addr`
-// keeps the debugger's location; only the redundant loads disappear. A
-// single-store alloca whose store is in the entry block forwards across blocks;
-// an alloca with several stores forwards inside each block.
-[[nodiscard]] PassChange forward_alloca_loads(Module& module);
+// How far the redundant-load pass may move a value. A backend that keeps a
+// value in a register only while every use shares its defining block and no call
+// sits between pays a slot when the value gains a use elsewhere: the forward then
+// trades one load for a store and a load. `All` forwards wherever the dataflow
+// permits, which is what a frame-per-value backend wants -- the forwarded value
+// already has a slot, so the forward is a pure removal.
+enum class LoadForwardingPolicy {
+    All,
+    // Forward only a value that is free to read where the load stands: a
+    // constant, parameter or global, or an instruction defined earlier in the
+    // load's own block with no call between and not itself a call result. A
+    // register-allocating target passes this; the driver picks it from the
+    // target, and it keeps a forward from spilling a register-resident value.
+    RegisterLocalValues,
+};
+
+// Eliminates the loads a non-escaping alloca does not need. The alloca and its
+// stores stay in place, so a recorded `<variable>.addr` keeps the debugger's
+// location; only loads disappear. A load goes when either
+//
+//  (a) exactly one store reaches it and the slot is definitely initialized on
+//      every path into it. The reaching stores are a may analysis over the CFG
+//      and initialization a must analysis; together they mean the store executes
+//      on every path before the load, and the stored value dominates the store,
+//      so the replacement dominates the load, a loop's back edge included; or
+//  (b) no instruction uses its result, terminators and phi incoming values
+//      included, so the read is unobservable.
+//
+// It refuses, and why:
+//  * an alloca whose address escapes — a `getelementptr` of it, a store of the
+//    pointer, an argument, a return, or any use other than a load or store
+//    through it. Only then are the load and store instructions the complete set
+//    of writers and readers, with no aliasing assumption (§8.4);
+//  * a slot any `volatile` access names, which §8.4 keeps in order and count;
+//  * forwarding a value into a slot wider than a scalar (an aggregate), whose
+//    load the pass leaves alone but whose dead loads it still removes;
+//  * a forward `LoadForwardingPolicy::RegisterLocalValues` would spill: the
+//    value is not readable from a register where the load stands.
+//
+// Removing a dead load can leave an unrecorded temporary with no loads at all,
+// which is what `eliminate_dead_alloca_stores`, running next, then deletes along
+// with its stores. The pass repeats on a function until a round removes nothing.
+[[nodiscard]] PassChange eliminate_redundant_loads(
+    Module& module,
+    LoadForwardingPolicy policy = LoadForwardingPolicy::All);
 
 // Removes stores to a non-escaping temporary alloca that no longer has any
 // loads, then removes the alloca. An alloca named `<variable>.addr` is kept: its

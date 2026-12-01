@@ -229,6 +229,7 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
                                         std::uint32_t base) {
     std::unordered_map<const ir::Value*, std::size_t> first;
     std::unordered_map<const ir::Value*, std::size_t> last;
+    std::unordered_map<const ir::Value*, std::size_t> earliest_use;
     std::size_t position = 0;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
@@ -248,6 +249,11 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
                 } else {
                     last[operand] = std::max(last[operand], position);
                 }
+                const auto earlier = earliest_use.emplace(operand, position);
+                if (!earlier.second) {
+                    earlier.first->second =
+                        std::min(earlier.first->second, position);
+                }
             }
             for (const auto& incoming : instruction->incoming) {
                 if (incoming.first == nullptr) {
@@ -260,6 +266,11 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
                     last[incoming.first] =
                         std::max(last[incoming.first], position);
                 }
+                const auto earlier = earliest_use.emplace(incoming.first, position);
+                if (!earlier.second) {
+                    earlier.first->second =
+                        std::min(earlier.first->second, position);
+                }
             }
             ++position;
         }
@@ -270,6 +281,13 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
         std::size_t block;
         std::size_t first;
         std::size_t last;
+        // A use appears at a position before the definition. That is legal SSA
+        // when the use is in a block that the definition dominates but that the
+        // function lists earlier, and it means the value's live range is not the
+        // closed interval `[first, last]`: a later interval in the definition
+        // block must not reuse the slot, because the use still reads it at run
+        // time. Reserve the slot instead.
+        bool use_before_definition;
     };
     std::vector<Interval> intervals;
     for (std::size_t block_index = 0; block_index < function.blocks.size();
@@ -281,9 +299,13 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
                 takes_two_slots(instruction->type)) {
                 continue;
             }
+            const auto earlier = earliest_use.find(instruction.get());
+            const bool use_before_definition =
+                earlier != earliest_use.end() &&
+                earlier->second < first[instruction.get()];
             intervals.push_back(
                 Interval{instruction.get(), block_index, first[instruction.get()],
-                         last[instruction.get()]});
+                         last[instruction.get()], use_before_definition});
         }
     }
     std::stable_sort(intervals.begin(), intervals.end(),
@@ -295,18 +317,21 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
     plan.next_slot = base;
     std::vector<std::size_t> expiry;
     std::vector<std::size_t> slot_block;
+    const std::size_t reserved = ~static_cast<std::size_t>(0);
     for (const auto& interval : intervals) {
+        const std::size_t interval_expiry =
+            interval.use_before_definition ? reserved : interval.last;
         std::uint32_t assigned = plan.next_slot;
         for (std::size_t slot = 0; slot < expiry.size(); ++slot) {
             if (slot_block[slot] == interval.block &&
                 expiry[slot] < interval.first) {
                 assigned = base + static_cast<std::uint32_t>(slot);
-                expiry[slot] = interval.last;
+                expiry[slot] = interval_expiry;
                 break;
             }
         }
         if (assigned == plan.next_slot) {
-            expiry.push_back(interval.last);
+            expiry.push_back(interval_expiry);
             slot_block.push_back(interval.block);
             plan.next_slot = base + static_cast<std::uint32_t>(expiry.size());
         }

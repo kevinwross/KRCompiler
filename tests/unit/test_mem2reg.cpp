@@ -247,3 +247,185 @@ TEST_CASE("A critical edge is split before its phi is written") {
     CHECK(fixture.verifies());
     CHECK(fixture.print().find("alloca") == std::string::npos);
 }
+
+TEST_CASE("Redundant load elimination removes an unused load and keeps the used one") {
+    // Two reads of one slot. The slot is written on two paths, so two stores
+    // reach the join and neither read is forwarded; one read feeds the return and
+    // the other nothing does, so only the second is dead. A second run must find
+    // nothing left to remove.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* take_left = fixture.function->add_block("take.left");
+    auto* take_right = fixture.function->add_block("take.right");
+    auto* join = fixture.function->add_block("join");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, take_left, take_right);
+
+    builder.set_insert_point(take_left);
+    builder.create_store(fixture.left, slot);
+    builder.create_br(join);
+
+    builder.set_insert_point(take_right);
+    builder.create_store(fixture.right, slot);
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    auto* used = builder.create_load(i32, slot, false, 0, "used");
+    static_cast<void>(builder.create_load(i32, slot, false, 0, "unused"));
+    builder.create_ret(used);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed == 1);
+    CHECK(fixture.verifies());
+    CHECK(fixture.count("= load") == 1);
+    CHECK(fixture.print().find("%used") != std::string::npos);
+    CHECK(fixture.print().find("%unused") == std::string::npos);
+
+    const auto again = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(again.instructions_removed == 0);
+}
+
+TEST_CASE("A load a phi incoming value uses is not dead") {
+    // The result is read on the edge into a phi, which is a use of a kind: a
+    // plain operand count that ignored `incoming` would delete the load and
+    // leave the phi pointing at an erased value. Two paths write the slot, so the
+    // reaching store is ambiguous and the forwarding half leaves the load too.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* take_left = fixture.function->add_block("take.left");
+    auto* take_right = fixture.function->add_block("take.right");
+    auto* join = fixture.function->add_block("join");
+    auto* final = fixture.function->add_block("final");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                           fixture.module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, take_left, take_right);
+
+    builder.set_insert_point(take_left);
+    builder.create_store(fixture.left, slot);
+    builder.create_br(join);
+
+    builder.set_insert_point(take_right);
+    builder.create_store(fixture.right, slot);
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    auto* loaded = builder.create_load(i32, slot, false, 0, "loaded");
+    builder.create_br(final);
+
+    builder.set_insert_point(final);
+    auto* merged = builder.create_phi(i32, "merged");
+    merged->incoming.push_back({loaded, join});
+    builder.create_ret(merged);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.print().find("%loaded") != std::string::npos);
+}
+
+TEST_CASE("Redundant load elimination keeps every access a volatile access shares a slot with") {
+    // A volatile read must survive, and so must any other access to the slot it
+    // names: §8.4 keeps volatile accesses in order and count, so the pass takes
+    // the whole slot out of its candidate set rather than reasoning about which
+    // access it may delete.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    auto* observed = builder.create_load(i32, slot, true, 0, "observed");
+    static_cast<void>(builder.create_load(i32, slot, false, 0, "unused"));
+    builder.create_ret(observed);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+    CHECK(fixture.print().find("volatile") != std::string::npos);
+}
+
+TEST_CASE("Redundant load elimination never removes a load from an escaping address") {
+    // The alloca's address is stored into another slot, so the program can read
+    // the object through a pointer this pass cannot follow. §8.4 forbids the
+    // aliasing assumption that would be needed to call the load dead.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    const auto pointer = fixture.module.types().pointer_type(i32);
+    auto* entry = fixture.function->add_block("entry");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    auto* address = builder.create_alloca(pointer, 0, "address");
+    builder.create_store(fixture.left, slot);
+    builder.create_store(slot, address);
+    static_cast<void>(builder.create_load(i32, slot, false, 0, "unused"));
+    builder.create_ret(fixture.right);
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(fixture.verifies());
+}
+
+TEST_CASE("Redundant load elimination never removes a load through a pointer parameter") {
+    // Only a local alloca is known to point at a frame object; a parameter may
+    // name memory-mapped state, so an unread load through it is left alone.
+    krc::ir::Module module{krc::target::TargetId::Kr32};
+    const auto i32 = module.types().int_type(32);
+    const auto pointer = module.types().pointer_type(i32);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{pointer});
+    auto* function = module.add_function("deref", type, krc::ir::Linkage::External);
+    auto* address = function->add_parameter(pointer, "address");
+    auto* entry = function->add_block("entry");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    static_cast<void>(builder.create_load(i32, address, false, 0, "unused"));
+    builder.create_ret(module.constant_int(i32, 0));
+
+    krc::ir::Verifier verifier;
+    std::string error;
+    REQUIRE(verifier.verify(module, error));
+    const auto change = krc::ir::eliminate_redundant_loads(module);
+    CHECK(change.instructions_removed == 0);
+    CHECK(verifier.verify(module, error));
+}
+
+TEST_CASE("A temporary whose last load is dead loses its stores and its alloca") {
+    // The pass runs directly before the dead-store pass in the pipeline, so an
+    // unrecorded temporary that just lost its only reader becomes dead memory:
+    // the store goes, then the alloca. A recorded `<variable>.addr` keeps its
+    // slot, which `is_recorded_variable` decides.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "slot");
+    builder.create_store(fixture.left, slot);
+    static_cast<void>(builder.create_load(i32, slot, false, 0, "unused"));
+    builder.create_ret(fixture.right);
+    REQUIRE(fixture.verifies());
+
+    const auto loads = krc::ir::eliminate_redundant_loads(fixture.module);
+    CHECK(loads.instructions_removed == 1);
+    const auto memory = krc::ir::eliminate_dead_alloca_stores(fixture.module);
+    CHECK(memory.instructions_removed == 2);
+    CHECK(fixture.verifies());
+    CHECK(fixture.print().find("alloca") == std::string::npos);
+    CHECK(fixture.print().find("store") == std::string::npos);
+}
+

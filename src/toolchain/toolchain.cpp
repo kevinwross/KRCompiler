@@ -786,7 +786,23 @@ CompileResult compile(const Source& source, const Options& options) {
         const auto folded = ir::constant_folding(*module);
         change.instructions_removed += folded.instructions_removed;
         change.instructions_folded += folded.instructions_folded;
-        const auto forwarded = ir::forward_alloca_loads(*module);
+        // Redundant-load elimination (E8): a non-escaping slot's load can be
+        // replaced by the value one reachable store already wrote, or dropped
+        // when nothing uses it. Runs before the dead-store pass so an unrecorded
+        // temporary whose last reader just disappeared loses its stores too.
+        //
+        // On KR32 the allocator keeps a value in a register only while every use
+        // shares its defining block and no call sits between, so the pass
+        // forwards there only a value it can read from that same register where
+        // the load stands (same block, no call between, not a call's own result);
+        // a constant, parameter or global is always free to read. Any broader
+        // forward measured a text growth because the value became frame-resident.
+        // The other backends are frame-per-value, so the forwarded value already
+        // has a slot and every forward is a pure removal.
+        const auto forwarded = ir::eliminate_redundant_loads(
+            *module, id == target::TargetId::Kr32
+                         ? ir::LoadForwardingPolicy::RegisterLocalValues
+                         : ir::LoadForwardingPolicy::All);
         change.instructions_removed += forwarded.instructions_removed;
         const auto dead_allocas = ir::eliminate_dead_alloca_stores(*module);
         change.instructions_removed += dead_allocas.instructions_removed;

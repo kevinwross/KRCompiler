@@ -2448,7 +2448,7 @@ public:
 int main() { S s; s.clear(); return s.a; }
 )SRC");
     REQUIRE(generated.module);
-    const auto forwarded = krc::ir::forward_alloca_loads(*generated.module);
+    const auto forwarded = krc::ir::eliminate_redundant_loads(*generated.module);
     CHECK(forwarded.instructions_removed > 0);
 
     std::ostringstream out;
@@ -2461,6 +2461,43 @@ int main() { S s; s.clear(); return s.a; }
     const auto body = text.substr(begin, end - begin);
     CHECK(body.find("load ptr<%S>, %this.addr") == std::string::npos);
     CHECK(body.find("store ptr<%S> %this, %this.addr") != std::string::npos);
+}
+
+TEST_CASE("Redundant load elimination removes the unused reads IRGen emits") {
+    // `while (*pointer == ' ')` lowers the dereference through two loads of the
+    // pointer slot — one the comparison uses and one nothing does. The pass is the
+    // reader that deletes the unused ones while keeping the used reads.
+    const auto generated = generate(R"SRC(
+int first_non_space(const char *pointer) {
+    while (*pointer == ' ') {
+        ++pointer;
+    }
+    return *pointer;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto count_loads = [&] {
+        std::ostringstream printed;
+        krc::ir::print_module(*generated.module, printed);
+        std::size_t loads = 0;
+        for (auto at = printed.str().find("= load"); at != std::string::npos;
+             at = printed.str().find("= load", at + 1)) {
+            ++loads;
+        }
+        return loads;
+    };
+    const auto before = count_loads();
+    const auto change = krc::ir::eliminate_redundant_loads(*generated.module);
+    CHECK(change.instructions_removed > 0);
+    CHECK(count_loads() < before);
+    CHECK(count_loads() > 0);
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+    CHECK(krc::ir::eliminate_redundant_loads(*generated.module).instructions_removed == 0);
 }
 
 TEST_CASE("a static const char pointer holds the literal's address") {

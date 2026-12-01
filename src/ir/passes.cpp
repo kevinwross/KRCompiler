@@ -384,199 +384,515 @@ bool is_promotable(const Instruction& alloca, const BasicBlock& block,
 
 }  // namespace
 
-PassChange forward_alloca_loads(Module& module) {
+namespace {
+
+// Every block a terminator can transfer control to. `switch` keeps its case
+// targets beside the default in `successors`, so a CFG walk that read only
+// `successors` would miss every block a case reaches.
+std::vector<BasicBlock*> branch_targets(const Instruction& terminator) {
+    std::vector<BasicBlock*> targets = terminator.successors;
+    for (const auto& entry : terminator.switch_cases) {
+        if (entry.second != nullptr) {
+            targets.push_back(entry.second);
+        }
+    }
+    return targets;
+}
+
+// The blocks reachable from entry, in the order a depth-first walk of the
+// successors finds them. The dataflow reaches a fixed point from any order; this
+// one is deterministic and visits a predecessor first where the CFG allows it, so
+// the number of rounds is a property of the function.
+std::vector<BasicBlock*> reachable_blocks(Function& function) {
+    std::vector<BasicBlock*> order;
+    if (function.blocks.empty() || !function.blocks.front()) {
+        return order;
+    }
+    std::unordered_set<BasicBlock*> seen;
+    std::vector<BasicBlock*> stack{function.blocks.front().get()};
+    while (!stack.empty()) {
+        auto* block = stack.back();
+        stack.pop_back();
+        if (block == nullptr || !seen.insert(block).second) {
+            continue;
+        }
+        order.push_back(block);
+        if (block->instructions.empty()) {
+            continue;
+        }
+        const auto& terminator = block->instructions.back();
+        if (!terminator) {
+            continue;
+        }
+        for (auto* successor : branch_targets(*terminator)) {
+            if (successor != nullptr) {
+                stack.push_back(successor);
+            }
+        }
+    }
+    return order;
+}
+
+// The local slots a load can be eliminated from, mapped to whether the slot
+// holds a scalar (integer, float or pointer). The address must not escape:
+// every operand use is the pointer of a load or a store through the alloca
+// itself, so this function sees every write the slot receives and no call can
+// reach it. Forwarding is done for scalar slots only, the shape the pass has
+// always handled; a wider value is left alone, but its dead loads are not. A
+// volatile access disqualifies the whole slot, because §8.4 keeps volatile
+// accesses in order and count.
+std::unordered_map<const Value*, bool> non_escaping_slots(
+    const Function& function) {
+    std::unordered_map<const Value*, bool> slots;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction || instruction->opcode != Opcode::Alloca ||
+                instruction->is_volatile || !instruction->allocated_type) {
+                continue;
+            }
+            const auto kind = instruction->allocated_type->kind;
+            slots[instruction.get()] = kind == TypeKind::Integer ||
+                                       kind == TypeKind::Float ||
+                                       kind == TypeKind::Pointer;
+        }
+    }
+    std::unordered_set<const Value*> escaped;
+    std::unordered_set<const Value*> volatile_named;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            for (const auto* operand : instruction->operands) {
+                if (operand == nullptr || slots.count(operand) == 0) {
+                    continue;
+                }
+                const bool load = instruction->opcode == Opcode::Load &&
+                                  instruction->operands[0] == operand;
+                const bool store = instruction->opcode == Opcode::Store &&
+                                   instruction->operands[1] == operand;
+                if (!load && !store) {
+                    escaped.insert(operand);
+                } else if (instruction->is_volatile) {
+                    volatile_named.insert(operand);
+                }
+            }
+        }
+    }
+    for (const auto* slot : escaped) {
+        slots.erase(slot);
+    }
+    for (const auto* slot : volatile_named) {
+        slots.erase(slot);
+    }
+    return slots;
+}
+
+// The stores that may reach one slot at a program point. The dataflow is a
+// may analysis whose state is the set of last stores on each path, so it must
+// remember whether the set has one member or more; only a single reaching store
+// can be forwarded. A value of `many` means "two or more", which is all the
+// rewrite needs to know, and normalising it keeps the state comparable.
+struct ReachingStores {
+    const Instruction* single = nullptr;
+    bool many = false;
+
+    void add(const Instruction* store) {
+        if (many) {
+            return;
+        }
+        if (single == nullptr) {
+            single = store;
+            return;
+        }
+        if (single != store) {
+            many = true;
+            single = nullptr;
+        }
+    }
+
+    void merge(const ReachingStores& other) {
+        if (other.many) {
+            many = true;
+            single = nullptr;
+        } else if (other.single != nullptr) {
+            add(other.single);
+        }
+    }
+
+    [[nodiscard]] bool operator==(const ReachingStores& other) const {
+        return single == other.single && many == other.many;
+    }
+};
+
+// One round of alloca load elimination for one function, returning how many
+// instructions it removed.
+//
+// The forwarding half is a reaching-store analysis over the CFG: a load may be
+// replaced only when exactly one store can reach it, which means every path into
+// the load ends at that store. That store's value dominates the store by SSA
+// rules, so the replacement dominates the load it replaces, a loop's back edge
+// included -- a loop that stores a different value on its back edge leaves two
+// reaching stores and nothing is forwarded. The dead half removes a load from a
+// local slot whose result no instruction uses -- terminator operands and phi
+// incoming values count -- which is legal because the slot is a frame object the
+// program cannot address, so the read neither faults nor is observable.
+std::size_t eliminate_redundant_loads_once(Function& function,
+                                          LoadForwardingPolicy policy) {
+    const auto slots = non_escaping_slots(function);
+    if (slots.empty()) {
+        return 0;
+    }
+    const auto order = reachable_blocks(function);
+    if (order.empty()) {
+        return 0;
+    }
+    std::unordered_set<const BasicBlock*> reachable(order.begin(), order.end());
+    std::unordered_map<const BasicBlock*, std::vector<const BasicBlock*>> predecessors;
+    for (const auto* block : reachable) {
+        predecessors[block] = {};
+    }
+    for (const auto* block : reachable) {
+        if (!block || block->instructions.empty()) {
+            continue;
+        }
+        const auto& terminator = block->instructions.back();
+        if (!terminator) {
+            continue;
+        }
+        for (auto* successor : branch_targets(*terminator)) {
+            const auto found = predecessors.find(successor);
+            if (found != predecessors.end()) {
+                found->second.push_back(block);
+            }
+        }
+    }
+    using SlotFacts = std::map<const Value*, ReachingStores>;
+    std::unordered_map<const BasicBlock*, SlotFacts> in;
+    std::unordered_map<const BasicBlock*, SlotFacts> out;
+    for (const auto& block : function.blocks) {
+        if (block) {
+            in[block.get()] = {};
+            out[block.get()] = {};
+        }
+    }
+    // A may analysis: a store is a fact that reaches, the meet is union, and the
+    // set only grows, so the iteration terminates on a finite set of stores. An
+    // unreachable block is never visited and keeps the empty set, which makes its
+    // loads unforwarded.
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (auto* block : order) {
+            SlotFacts entry;
+            const auto& preds = predecessors[block];
+            for (const auto* predecessor : preds) {
+                for (const auto& fact : out[predecessor]) {
+                    entry[fact.first].merge(fact.second);
+                }
+            }
+            if (entry != in[block]) {
+                in[block] = entry;
+                changed = true;
+            }
+            SlotFacts current = entry;
+            for (const auto& instruction : block->instructions) {
+                if (!instruction || instruction->opcode != Opcode::Store ||
+                    instruction->operands.size() < 2) {
+                    continue;
+                }
+                const auto* slot = instruction->operands[1];
+                if (slot != nullptr && slots.count(slot) != 0) {
+                    ReachingStores definition;
+                    definition.add(instruction.get());
+                    current[slot] = definition;
+                }
+            }
+            if (current != out[block]) {
+                out[block] = current;
+                changed = true;
+            }
+        }
+    }
+    // Whether each slot is definitely initialized at a point, meaning a store
+    // executes on every path before it. A unique reaching store only says "one
+    // store may reach"; without this second fact a path that never stored would
+    // be invisible to the may analysis, and forwarding a load on that path would
+    // name a value from a different path. This is a must analysis: the meet is
+    // AND, it is started optimistically (every block's exit initialized) and
+    // iterated down, which is what lets a loop header keep an initialization that
+    // precedes the loop.
+    std::unordered_map<const BasicBlock*, std::map<const Value*, bool>> initialized_in;
+    std::unordered_map<const BasicBlock*, std::map<const Value*, bool>> initialized_out;
+    for (auto* block : order) {
+        auto& exit = initialized_out[block];
+        for (const auto& slot : slots) {
+            exit[slot.first] = true;
+        }
+    }
+    bool initialized_changed = true;
+    while (initialized_changed) {
+        initialized_changed = false;
+        for (auto* block : order) {
+            std::map<const Value*, bool> entry;
+            const bool is_entry = block == function.blocks.front().get();
+            for (const auto& slot : slots) {
+                bool every_path = !is_entry && !predecessors[block].empty();
+                if (every_path) {
+                    for (const auto* predecessor : predecessors[block]) {
+                        const auto& predecessor_out = initialized_out[predecessor];
+                        const auto found = predecessor_out.find(slot.first);
+                        if (found == predecessor_out.end() || !found->second) {
+                            every_path = false;
+                            break;
+                        }
+                    }
+                }
+                entry[slot.first] = every_path;
+            }
+            std::map<const Value*, bool> exit = entry;
+            for (const auto& instruction : block->instructions) {
+                if (!instruction || instruction->opcode != Opcode::Store ||
+                    instruction->operands.size() < 2) {
+                    continue;
+                }
+                const auto* slot = instruction->operands[1];
+                if (slot != nullptr && slots.count(slot) != 0) {
+                    exit[slot] = true;
+                }
+            }
+            if (entry != initialized_in[block] || exit != initialized_out[block]) {
+                initialized_in[block] = entry;
+                initialized_out[block] = exit;
+                initialized_changed = true;
+            }
+        }
+    }
+    // Where each instruction sits in its block, for the register-resident check.
+    std::unordered_map<const Instruction*, std::size_t> position_in_block;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (std::size_t index = 0; index < block->instructions.size(); ++index) {
+            if (const auto& instruction = block->instructions[index]) {
+                position_in_block[instruction.get()] = index;
+            }
+        }
+    }
+    const auto is_call = [](const Instruction& instruction) {
+        return instruction.opcode == Opcode::Call ||
+               instruction.opcode == Opcode::Invoke;
+    };
+    // Collect the loads one reaching store covers. An unreachable block has no
+    // entry facts, so nothing in one is forwarded.
+    std::unordered_map<const Instruction*, const Value*> replacements;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        SlotFacts current = in[block.get()];
+        for (std::size_t index = 0; index < block->instructions.size(); ++index) {
+            const auto& instruction = block->instructions[index];
+            if (!instruction) {
+                continue;
+            }
+            if (instruction->opcode == Opcode::Store &&
+                instruction->operands.size() >= 2) {
+                const auto* slot = instruction->operands[1];
+                if (slot != nullptr && slots.count(slot) != 0) {
+                    ReachingStores definition;
+                    definition.add(instruction.get());
+                    current[slot] = definition;
+                }
+                continue;
+            }
+            if (instruction->opcode != Opcode::Load ||
+                instruction->operands.empty()) {
+                continue;
+            }
+            const auto* slot = instruction->operands[0];
+            if (slot == nullptr || slots.count(slot) == 0 || !slots.at(slot)) {
+                continue;
+            }
+            const auto fact = current.find(slot);
+            if (fact == current.end() || fact->second.many ||
+                fact->second.single == nullptr) {
+                continue;
+            }
+            const auto* value = fact->second.single->operands.empty()
+                                    ? nullptr
+                                    : fact->second.single->operands[0];
+            if (value == nullptr || instruction->type == nullptr ||
+                value->type != instruction->type) {
+                continue;
+            }
+            if (policy == LoadForwardingPolicy::RegisterLocalValues &&
+                value->kind == ValueKind::Instruction) {
+                // The replacement must cost no more than the load it removes: a
+                // register the allocator already keeps across the gap, so same
+                // block, no call between, and not a call's own result (whose
+                // value the calling convention has already stored).
+                const auto* defining = static_cast<const Instruction*>(value);
+                if (defining->parent != block.get() || is_call(*defining)) {
+                    continue;
+                }
+                const auto position = position_in_block.find(defining);
+                if (position == position_in_block.end() ||
+                    position->second >= index) {
+                    continue;
+                }
+                bool crosses_call = false;
+                for (std::size_t between = position->second + 1; between < index;
+                     ++between) {
+                    const auto& step = block->instructions[between];
+                    if (step && is_call(*step)) {
+                        crosses_call = true;
+                        break;
+                    }
+                }
+                if (crosses_call) {
+                    continue;
+                }
+            }
+            replacements[instruction.get()] = value;
+        }
+    }
+
+    // A forwarded load can itself be the value a later store wrote, so follow the
+    // chain to a value that stays. The memo keeps the closure linear in the
+    // replacements and the visited list is a guard: SSA cannot form a cycle, and
+    // a malformed module is the verifier's problem, not this pass's.
+    std::unordered_map<const Instruction*, const Value*> resolved;
+    const auto resolve = [&](const Value* value) -> const Value* {
+        std::vector<const Instruction*> path;
+        while (value != nullptr && value->kind == ValueKind::Instruction) {
+            const auto* instruction = static_cast<const Instruction*>(value);
+            const auto memo = resolved.find(instruction);
+            if (memo != resolved.end()) {
+                value = memo->second;
+                break;
+            }
+            const auto found = replacements.find(instruction);
+            if (found == replacements.end()) {
+                break;
+            }
+            if (std::find(path.begin(), path.end(), instruction) != path.end()) {
+                break;
+            }
+            path.push_back(instruction);
+            value = found->second;
+        }
+        for (const auto* step : path) {
+            resolved[step] = value;
+        }
+        return value;
+    };
+    // Every use is replaced, in every block, before anything is removed; an
+    // unreachable block's operands must not be left pointing at a removed load.
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            for (auto*& operand : instruction->operands) {
+                if (operand != nullptr) {
+                    operand = const_cast<Value*>(resolve(operand));
+                }
+            }
+            for (auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr) {
+                    incoming.first = const_cast<Value*>(resolve(incoming.first));
+                }
+            }
+        }
+    }
+    // Use counts after the rewrite: replacing a forwarded load can leave a load
+    // whose only readers were themselves forwarded with no uses.
+    std::unordered_map<const Value*, std::size_t> uses;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            for (const auto* operand : instruction->operands) {
+                if (operand != nullptr) {
+                    ++uses[operand];
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr) {
+                    ++uses[incoming.first];
+                }
+            }
+        }
+    }
+    std::size_t removed = 0;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        auto& instructions = block->instructions;
+        const auto dead = std::remove_if(
+            instructions.begin(), instructions.end(),
+            [&](const std::unique_ptr<Instruction>& instruction) {
+                if (!instruction || instruction->opcode != Opcode::Load) {
+                    return false;
+                }
+                if (replacements.count(instruction.get()) != 0) {
+                    return true;
+                }
+
+                if (instruction->operands.empty()) {
+                    return false;
+                }
+                const auto* slot = instruction->operands[0];
+                if (slot == nullptr || slots.count(slot) == 0) {
+                    return false;
+                }
+                const auto found = uses.find(instruction.get());
+                return found == uses.end() || found->second == 0;
+            });
+        removed += static_cast<std::size_t>(
+            std::distance(dead, instructions.end()));
+        instructions.erase(dead, instructions.end());
+    }
+    return removed;
+}
+
+}  // namespace
+
+PassChange eliminate_redundant_loads(Module& module,
+                                    LoadForwardingPolicy policy) {
     PassChange change;
     for (const auto& function : module.functions()) {
-        if (!function || function->declaration || function->blocks.empty()) {
+        if (!function || function->declaration) {
             continue;
         }
-        std::unordered_set<const Instruction*> candidates;
-        for (const auto& block : function->blocks) {
-            if (!block) {
-                continue;
+        // Repeat until a round removes nothing: forwarding a stored value can
+        // expose a load whose value is now the forwarded value, and removing a
+        // load can leave a load with no uses. Each round removes at least one
+        // instruction or stops, so the loop is monotone; the cap is a guard for
+        // a pathological function, not a convergence limit on the corpus.
+        for (int round = 0; round < 8; ++round) {
+            const auto removed =
+                eliminate_redundant_loads_once(*function, policy);
+            change.instructions_removed += removed;
+            if (removed == 0) {
+                break;
             }
-            for (const auto& instruction : block->instructions) {
-                if (!instruction || instruction->opcode != Opcode::Alloca ||
-                    instruction->is_volatile || !instruction->allocated_type ||
-                    (instruction->allocated_type->kind != TypeKind::Integer &&
-                     instruction->allocated_type->kind != TypeKind::Float &&
-                     instruction->allocated_type->kind != TypeKind::Pointer)) {
-                    continue;
-                }
-                bool escapes = false;
-                for (const auto& other_block : function->blocks) {
-                    if (!other_block) {
-                        continue;
-                    }
-                    for (const auto& other : other_block->instructions) {
-                        if (!other) {
-                            continue;
-                        }
-                        for (const auto* operand : other->operands) {
-                            if (operand != instruction.get()) {
-                                continue;
-                            }
-                            const bool load = other->opcode == Opcode::Load &&
-                                              other->operands[0] == instruction.get();
-                            const bool store = other->opcode == Opcode::Store &&
-                                               other->operands[1] == instruction.get();
-                            if ((!load && !store) || other->is_volatile) {
-                                escapes = true;
-                            }
-                        }
-                    }
-                }
-                if (!escapes) {
-                    candidates.insert(instruction.get());
-                }
-            }
-        }
-        if (candidates.empty()) {
-            continue;
-        }
-        const auto* entry = function->blocks.front().get();
-        std::unordered_map<const Instruction*, const Value*> single_store;
-        for (const auto* candidate : candidates) {
-            std::size_t stores = 0;
-            const Value* value = nullptr;
-            const BasicBlock* store_block = nullptr;
-            for (const auto& block : function->blocks) {
-                if (!block) {
-                    continue;
-                }
-                for (std::size_t index = 0; index < block->instructions.size(); ++index) {
-                    const auto& instruction = block->instructions[index];
-                    if (!instruction || instruction->opcode != Opcode::Store ||
-                        instruction->operands.size() < 2 ||
-                        instruction->operands[1] != candidate) {
-                        continue;
-                    }
-                    ++stores;
-                    value = instruction->operands[0];
-                    store_block = block.get();
-                }
-            }
-            const bool computed_unsafe =
-                value != nullptr && value->kind == ValueKind::Instruction &&
-                value->type != nullptr &&
-                value->type->kind == TypeKind::Pointer;
-            if (stores == 1 && store_block == entry && !computed_unsafe) {
-                single_store[candidate] = value;
-            }
-        }
-        std::unordered_map<const Instruction*, const Value*> replacements;
-        const auto candidate_value = [&](const Value* value) -> const Instruction* {
-            if (value == nullptr || value->kind != ValueKind::Instruction) {
-                return nullptr;
-            }
-            const auto* instruction = static_cast<const Instruction*>(value);
-            return candidates.count(instruction) != 0 ? instruction : nullptr;
-        };
-        for (const auto& block : function->blocks) {
-            if (!block) {
-                continue;
-            }
-            std::unordered_map<const Instruction*, const Value*> current;
-            for (std::size_t index = 0; index < block->instructions.size(); ++index) {
-                const auto& instruction = block->instructions[index];
-                if (!instruction) {
-                    continue;
-                }
-                if (instruction->opcode == Opcode::Store &&
-                    instruction->operands.size() >= 2) {
-                    if (const auto* alloca = candidate_value(instruction->operands[1])) {
-                        const auto* value = instruction->operands[0];
-                        const bool computed_unsafe =
-                            value != nullptr &&
-                            value->kind == ValueKind::Instruction &&
-                            value->type != nullptr &&
-                            value->type->kind == TypeKind::Pointer;
-                        if (!computed_unsafe) {
-                            current[alloca] = value;
-                        } else {
-                            // A computed pointer is not forwarded, so what the slot
-                            // holds is no longer known: forget the earlier value
-                            // rather than keep forwarding it. Leaving it in place
-                            // made `root = insert(root, ...)` read the initializer
-                            // on every later iteration, which is how the binarytree
-                            // example came back with a height of zero at -O1.
-                            current.erase(alloca);
-                        }
-                    }
-                    continue;
-                }
-                if (instruction->opcode == Opcode::Load &&
-                    instruction->operands.size() >= 1) {
-                    const auto* alloca = candidate_value(instruction->operands[0]);
-                    if (alloca == nullptr) {
-                        continue;
-                    }
-                    const auto global = single_store.find(alloca);
-                    if (global != single_store.end() && block.get() != entry &&
-                        instruction->type && global->second->type &&
-                        instruction->type == global->second->type) {
-                        replacements[instruction.get()] = global->second;
-                        continue;
-                    }
-                    const auto found = current.find(alloca);
-                    if (found != current.end() && instruction->type &&
-                        found->second->type &&
-                        instruction->type == found->second->type) {
-                        replacements[instruction.get()] = found->second;
-                    }
-                }
-            }
-        }
-        if (replacements.empty()) {
-            continue;
-        }
-        const auto resolve = [&](const Value* value) {
-            for (int step = 0; step < 8 && value != nullptr; ++step) {
-                if (value->kind != ValueKind::Instruction) {
-                    break;
-                }
-                const auto found =
-                    replacements.find(static_cast<const Instruction*>(value));
-                if (found == replacements.end()) {
-                    break;
-                }
-                value = found->second;
-            }
-            return value;
-        };
-        for (const auto& block : function->blocks) {
-            if (!block) {
-                continue;
-            }
-            for (const auto& instruction : block->instructions) {
-                if (!instruction) {
-                    continue;
-                }
-                for (auto*& operand : instruction->operands) {
-                    if (operand != nullptr) {
-                        operand = const_cast<Value*>(resolve(operand));
-                    }
-                }
-                for (auto& incoming : instruction->incoming) {
-                    if (incoming.first != nullptr) {
-                        incoming.first = const_cast<Value*>(resolve(incoming.first));
-                    }
-                }
-            }
-        }
-        for (const auto& block : function->blocks) {
-            if (!block) {
-                continue;
-            }
-            const auto removed = std::remove_if(
-                block->instructions.begin(), block->instructions.end(),
-                [&](const std::unique_ptr<Instruction>& instruction) {
-                    return instruction && instruction->opcode == Opcode::Load &&
-                           replacements.count(instruction.get()) != 0;
-                });
-            change.instructions_removed +=
-                static_cast<std::size_t>(std::distance(removed, block->instructions.end()));
-            block->instructions.erase(removed, block->instructions.end());
         }
     }
     return change;
