@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T17:45:00-08:00 — prvalue elision and global initialiser gate (Windows + Linux), family gate and ARM64
+Revision: 5d850d9 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1193/1193
+windows-msvc-release  PASS 1193/1193
+linux-gcc-debug       PASS 861/861
+linux-gcc-release     PASS krc_tests 461/461  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 861/861
+linux-sanitize        PASS 861/861
+family gate           PASS 20/20  (krcompiler debug+release 1193, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1192/1192 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,219 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: a file-scope `S valued(5)` with a default constructor still takes the old default-construction path (priority 25); template-instance same-arity overload sets still collapse (priority 23); the move-assignment deletion clause and string::operator=(const char*) remain open (priority 24)
+
+This gate covers priorities 16, 17 and 19: a function-returning-record prvalue in a member initialiser is lowered once into the member with no copy, a constant file-scope function-pointer initialiser becomes static function-address data so the noexcept terminate contract sees it (134), and file-scope same-type-lvalue initialisation calls the copy constructor. ADR 0068 third amendment narrows the not-enforced list. The push used the fail-closed script, and BitWhiz wrote its own log entry.
+
+
 2026-11-30T16:15:00-08:00 — member overloading and defaulted assignment gate (Windows + Linux), family gate and ARM64
 Revision: 27d4bfb (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
 
