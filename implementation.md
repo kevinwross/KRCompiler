@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T03:40:00-08:00 — alloca load elimination and the final batch (Windows + Linux), family gate and ARM64
+Revision: 374dfb9 (the gated and pushed tree), with krdbg c1b64d1 for the regenerated fixtures; the ARM64 entry for this revision was written by the automation and is included here
+
+windows-msvc-debug    PASS 1250/1250   (jobs 8)
+windows-msvc-release  PASS 1250/1250   (jobs 8)
+linux-gcc-debug       PASS 880/880
+linux-gcc-release     PASS krc_tests 504/504
+linux-clang-debug     PASS 880/880
+linux-sanitize        PASS 880/880
+family gate           PASS 20/20  (krcompiler debug+release 1250, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5)
+ARM64 (BitWhiz)       PASS  (krcompiler 1243/1243; krc_tests 6,545 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: the four front-end defects reported by the stdlib work and the remaining KR32 size-gate imperfection are recorded as backlog, not fixed; native Linux x64 outside WSL; hosted CI and KR16 C++/EH decisions remain with the owner
+
+This gate covers item 37: E8 alloca load elimination (ADR 0075, D-059) with a loop-safe may-last-store plus must-initialised analysis, unused-load removal, recorded variable slots kept for KDBG, and a measured KR32 forwarding gate. -O0 is byte-identical on every row; -O1 corpus text improves by 124/1336/1424/562 bytes on KR32/KR16/KR216/KR232 and the runtimes by 800 to 2835 bytes; the reported growths are KR32 -O2/-Os corpus +148 against a KR32 runtime -800 and a few small files. The pass exposed and fixed a latent KR232 value-slot inversion. It also changed krdbg fixture bytes, so the committed fixtures were regenerated and the Linux breakpoint golden re-recorded (krdbg c1b64d1); the first BitWhiz attempt failed correctly on the drift row and the re-run is the green one. This closes the active goal: the five core priorities (23, 24, 27, 28, 29) and the appended team items (30 parallel ctest, 31 stdlib slices, 32 declared-noexcept pointer contracts, 33 fresh-LF identity, 34 clean-gate script, 35 cadence policy, 36 CI memo, 37 optimiser pass, 38 KR16 memo) are recorded, with 36 and 38 pending owner decisions.
+
+
 2026-12-01T02:40:00-08:00 — vector/string stdlib slices and the KR216 runtime strncmp (Windows + Linux), family gate and ARM64
 Revision: 8f7471c (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
 
