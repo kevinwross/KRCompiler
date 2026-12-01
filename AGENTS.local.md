@@ -159,7 +159,7 @@ Dependencies flow one way: **front end → IRGen → IR → backend → assemble
 - doctest is vendored for tests — do not replace it with a fetched framework.
 - The executed tests run a linked image under a VM and check its exit status and, where it is meaningful, its output, which a link-only test cannot do. Four cache variables name the binaries: `KRC_KR32_VM`, `KRC_KR16_VM`, `KRC_KR232_VM`, and `KRC_KR216_VM` (the kr216 emulator); `KRC_KR232_DIS` names the kr232 disassembler that the encoding round-trip rows use. Each is resolved at configure time from the first of `vm/`, the legacy `build/vm/`, and — on Windows only — the sibling checkout's build output that exists. `vm/` is deliberately outside `build/`, which a clean gate deletes. The run tests are not registered otherwise, so a host without a runnable VM still passes.
 - Current milestone state lives in `implementation.md`; read it before starting work. Do not restate it here.
-- Sibling repositories `../kr32` and `../kr16` are **read-only inputs** (their docs, corpus and conventions are cited throughout `plan.md`). Never edit them from here.
+- Sibling repositories `../kr32` and `../kr16` are **editable under the owner's 2026-12-01 relaxation of the former read-only rule**; their own `AGENTS.local.md` and gates still govern edits inside them, and their docs, corpus and conventions are cited throughout `plan.md`. A change that adds or removes rows in either tree updates the family gate's expected counts in `../kr232/scripts/check-family.ps1` in the same batch.
 
 ## Known traps
 
