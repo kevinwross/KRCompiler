@@ -821,6 +821,40 @@ the commands, and the block, and changes nothing; it does not contact the ARM64
 host. The family gate is deliberately not part of this run (§12.1), so the block
 names it under `not verified`.
 
+### 11.2 Fresh-checkout identity of the staged sysroot
+
+The identity claim covers the whole staged tree, not only the KROs and images
+compiled from it: `build/<preset>/stage/sysroot` is compared byte for byte across
+hosts. Windows checks text out with CRLF unless `.gitattributes` pins the path to
+`eol=lf`, and the stage copies the checkout as-is, so those pins are what make a
+Windows host stage the same bytes as Linux. A rule applies at checkout time only:
+a working tree cloned before a rule was added keeps its CRLF files until it is
+re-checked out or cloned fresh (§12, trap 13).
+
+`scripts/check-lf-identity.ps1` is the check as one command. It refuses unless the
+source tree is clean, clones the revision with `core.autocrlf=false` into a
+caller-supplied scratch directory on Windows and into
+`$HOME/krc-lf-identity/<leaf>` in WSL, verifies with `git ls-files --eol` that
+every path under `sysroot/` and `targets/` carrying `eol=lf` is checked out LF,
+builds only `krc_target_runtime_kr32`, `_kr16` and `_kr232`, and writes a
+manifest of `<sha256>  <relative path>` for every staged sysroot file — sorted,
+forward slashes, LF endings, no absolute paths. It compares Windows with WSL and,
+unless `-SkipArm64` is given, with BitWhiz (`bitwhiz:~/repos/krcompiler`, fetched
+to the same revision, built with an existing Linux preset and restored to its
+branch). Any difference exits non-zero; the manifests stay under
+`<WorkDir>/manifests` and a failed run keeps the clones.
+
+```powershell
+pwsh -File scripts/check-lf-identity.ps1 -WorkDir C:\scratch\lf-identity -WhatIf
+pwsh -File scripts/check-lf-identity.ps1 -WorkDir C:\scratch\lf-identity
+```
+
+`-AttributesFile` overlays an uncommitted `.gitattributes` on both clones and
+renormalises only the paths whose checkout disagrees with it, so an attribute
+change can be proved before it is committed; the source tree is never modified.
+The script builds nothing in the working tree: every compiler and staged artifact
+comes from the clones, and the BitWhiz checkout's own build directory.
+
 ## 12. Known traps, in the order they bite
 
 1. **`cmake` is not on `PATH`.** Use a Developer PowerShell, or a gate script.
@@ -851,6 +885,12 @@ names it under `not verified`.
     calls clean.
 12. **Do not edit a committed listing, fixture or image to make a row pass** —
     the drift rows exist to catch exactly that.
+13. **A checkout made before an `eol=lf` rule was added keeps CRLF files.** The
+    rule applies at checkout, not to files already on disk, and the build copies
+    them into the staged sysroot as they are. One CRLF header makes the staged
+    tree differ across hosts without changing a single KRO. Re-check out
+    (`git rm --cached -r .` then `git reset --hard` on a clean tree) or clone
+    fresh, rebuild, and run `scripts/check-lf-identity.ps1`.
 
 ### 12.1 Gate cadence: per-batch gates, milestone clean gate
 
