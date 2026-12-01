@@ -88,13 +88,52 @@ Three host-facing problems were investigated and put to the owner:
 CLI surface (cheapest, unblocks harness and humans) → shared presenter plus kr232
 then kr216 display modes → krdbg `krdbg_app`/package extraction and VM `debug`
 commands (kr232 first) → KR16 text terminal. Milestones: no change to the
-compiler's gate policy; each phase takes the batch family gate and one BitWhiz
-run before publication.
+compiler's gate policy; each phase takes the batch family gate before publication.
+(ARM64 BitWhiz testing is suspended as of 2026-12-01, so the earlier "one BitWhiz
+run per phase" is suspended with it; see `AGENTS.local.md`, *ARM64 test
+suspension*.)
+
+## 2026-12-01 implementation decisions (owner)
+
+The owner answered the nine questions needed to implement this ADR. These are
+part of the decision, not open questions:
+
+1. **Package home.** The presenter is a new sibling package, `krc-presenter`
+   (`krc::presenter`), in KRCompiler; `krc::display` stays dependency-free and
+   installable headlessly.
+2. **Font ownership: the presenter owns the fonts.** The owner's answer overrides
+   the earlier per-VM-grid idea: glyph assets (bitmap or outline) and their
+   licences/provenance live with the presenter package, and VMs consume a
+   `GlyphSource` from it. This is a documented exception to ADR 0063's "the
+   display package carries no font" and to the definition-of-done's asset rule:
+   the fonts are bundled presentation assets, not a new external runtime
+   dependency; their licence files and provenance must ship with them, and the
+   package must record that exception here rather than in a new dependency.
+3. **Frame contract.** A `FrameView` adapter over each VM's own committed frame,
+   with `krc::display::Surface` used internally for text rendering only. No
+   device-model change and no adoption of `Surface` as VM framebuffer storage.
+4. **Adapter ownership.** The per-VM debugger adapters move into the VM
+   repositories after the krdbg package exists (the roadmap P3.4 direction);
+   krdbg keeps only development-time copies until then.
+5. **SDL2.** The installed presenter package on Linux always carries the SDL2
+   backend; Windows uses the Win32 backend and ships no SDL2 DLL.
+6. **Exit codes.** Guest exit statuses pass through verbatim; the opt-in family
+   policy uses 124/125/126 only for host budget, host error and trap, and the
+   possible guest collision is documented rather than remapped.
+7. **Budget option.** Canonical `--max-steps` for all four VMs; the unit is
+   documented per VM (KR16 counts cycles), with the existing spellings kept as
+   aliases.
+8. **Alias removal.** The deprecated spellings are removed at the next major
+   version boundary, announced in each repository's release notes.
+9. **First deliverable.** The CLI: `krc::vmcli` plus kr232 adoption first, then
+   the shared presenter with kr232 display, then kr216, then krdbg packaging and
+   `krdbg_app` extraction, with the KR16 text terminal in its own `kr16` session.
 
 ## Follow-ups owned elsewhere
 
 - Restoring hosted Linux CI and scheduling ARM64: options memo prepared, owner
-  decision pending.
+  decision pending. ARM64 BitWhiz verification itself is suspended until the
+  pace of change diminishes.
 - KR16 C++/exception scope: scoping memo prepared, owner decision pending.
-- Dynamic function-pointer `noexcept` (ADR 0068), benchmark-driven optimiser
-  work, and parallel test execution remain items 30–33 and 37 of the active goal.
+- Dynamic function-pointer `noexcept` (ADR 0068) and parallel test execution
+  landed on 2026-12-01; benchmark-driven optimiser work continues from ADR 0075.
