@@ -143,6 +143,24 @@ part of the decision, not open questions:
     rows because the promoted names have no legacy spelling. `--display-backend`
     and `--scale` are reserved names only: no VM parses them, so they stay out of
     the header and the schema until a VM implements one.
+11. **Defaults: an unbounded budget and a window by default (owner, 2026-12-01).**
+    `--max-steps` defaults to `0` on every VM — the contract's "no limit" — in
+    place of the old per-VM bounds (kr32 and kr232 1,000,000 instructions, kr216
+    10,000,000 instructions, kr16 already `0`), and `--display` defaults to
+    `window` on the VMs that declare it (kr216 and kr232) instead of being off.
+    A run with no `--display` and no `--screenshot` therefore presents in a
+    platform window (Win32 on Windows, SDL2 on Linux); `--display=null` or
+    `--display=headless` is the headless presenter, `--display=auto` keeps the
+    compiled-backend meaning, and `--screenshot` without `--display` stays
+    headless and writes the last image without opening a window. Automated
+    callers must pass `--display=null`. A missing platform window is a named host
+    error (status 125 under the family policy; the VM's own host-error status
+    under `legacy`). Both defaults are changed at surface 1 by owner decision, so
+    the surface token and `schema_version` stay 1. The compatibility cost is
+    accepted and recorded: interactive habits and test harnesses that relied on
+    the old implicit 1,000,000-step bound must now pass a budget, and callers
+    that relied on an omitted `--display` being headless must now pass
+    `--display=null`.
 
 ## Follow-ups owned elsewhere
 

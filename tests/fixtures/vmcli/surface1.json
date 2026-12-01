@@ -524,7 +524,7 @@
             "placeholder": "<n>",
             "max": 18446744073709551615
           },
-          "default": "1000000",
+          "default": "0",
           "repeatable": false,
           "summary": "stop after this many units; 0 means no limit"
         },
@@ -1145,7 +1145,7 @@
             "placeholder": "<n>",
             "max": 18446744073709551615
           },
-          "default": "10000000",
+          "default": "0",
           "repeatable": false,
           "summary": "stop after this many units; 0 means no limit"
         },
@@ -1276,9 +1276,9 @@
             "placeholder": "<auto|window|headless|null>",
             "enum": "auto|window|headless|null"
           },
-          "default": null,
+          "default": "window",
           "repeatable": false,
-          "summary": "present the guest display; off unless given; headless/null is headless"
+          "summary": "present the guest display; auto is the compiled backend; headless/null is the null backend"
         },
         {
           "name": "--screenshot",
@@ -1389,7 +1389,7 @@
             "placeholder": "<n>",
             "max": 18446744073709551615
           },
-          "default": "1000000",
+          "default": "0",
           "repeatable": false,
           "summary": "stop after this many units; 0 means no limit"
         },
@@ -1514,9 +1514,9 @@
             "placeholder": "<auto|window|headless|null>",
             "enum": "auto|window|headless|null"
           },
-          "default": null,
+          "default": "window",
           "repeatable": false,
-          "summary": "present the guest display; off unless given; headless/null is headless"
+          "summary": "present the guest display; auto is the compiled backend; headless/null is the null backend"
         },
         {
           "name": "--display-source",

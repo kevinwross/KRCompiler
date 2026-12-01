@@ -116,9 +116,10 @@ inline constexpr ValueSpec kTextValue = value_spec(ValueKind::Text, 0, "<text>")
 inline constexpr ValueSpec kExitPolicyValue =
     value_spec(ValueKind::Enum, 0, "<legacy|family>", {}, "legacy|family");
 // The display presentation options (ADR 0074). `--display` selects how the VM's
-// display device is presented; the mode is off when the option is absent, so an
-// unchanged command line keeps the headless behaviour it had. `null` and
-// `headless` select the same presenter backend by two names.
+// display device is presented; `window` is the default, so an unchanged command
+// line opens a platform window and an automated caller that must not open one
+// passes `null` explicitly. `null` and `headless` select the same presenter
+// backend by two names.
 inline constexpr ValueSpec kDisplayValue = value_spec(
     ValueKind::Enum, 0, "<auto|window|headless|null>", {},
     "auto|window|headless|null");
@@ -348,7 +349,7 @@ inline constexpr std::array<OptionSpec, 25> kCoreOptions{{
            defaults("0x10000", "0x0100", {}, "0")),
     option("--max-steps", OptionClass::Core, kCountValue, kAllVms,
            "stop after this many units; 0 means no limit",
-           defaults("1000000", "0", "10000000", "1000000")),
+           defaults("0", "0", "0", "0")),
     option("--console", OptionClass::Core, kFlagValue, kAllVms,
            "use stdin and stdout as the guest console and stop at end of input"),
     option("--symbols", OptionClass::Core, kPathValue, kAllVms,
@@ -382,9 +383,12 @@ inline constexpr std::array<OptionSpec, 25> kCoreOptions{{
     // The display presentation group (ADR 0074). These are canonical surface-1
     // names with no legacy spelling, so they have no row in the 49-spelling map:
     // a VM presents its own display device, and the frozen input options above
-    // only queue bytes for the guest to read. `--display` is off unless given.
+    // only queue bytes for the guest to read. `--display` defaults to `window`
+    // on the VMs that declare it; headless callers pass `null` explicitly.
     option("--display", OptionClass::Core, kDisplayValue, kVmKr216 | kVmKr232,
-           "present the guest display; off unless given; headless/null is headless"),
+           "present the guest display; auto is the compiled backend; "
+           "headless/null is the null backend",
+           defaults({}, {}, "window", "window")),
     option("--display-source", OptionClass::Core, kDisplaySourceValue, kVmKr232,
            "what the display presents: the committed frame or the terminal grid",
            defaults({}, {}, {}, "auto")),

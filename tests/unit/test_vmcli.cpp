@@ -65,7 +65,7 @@ Common options:
   --version                     print the version tuple and exit
   --dump-schema                 print the surface-1 schema document and exit
   --base <addr>                 load a flat image at this address (default: 0x10000)
-  --max-steps <n>               stop after this many units; 0 means no limit (unit: ticks; default: 1000000)
+  --max-steps <n>               stop after this many units; 0 means no limit (unit: ticks; default: 0)
   --console                     use stdin and stdout as the guest console and stop at end of input
   --symbols <path>              label a trap report from a `krc --dump-symbols` listing
   --trace                       print an instruction trace
@@ -197,7 +197,18 @@ TEST_CASE("vmcli: the display options are declared per VM and validate values") 
     CHECK_FALSE(display->supports(VmId::Kr16));
     CHECK(display->value.takes_value());
     CHECK(display->value.enum_values == "auto|window|headless|null");
-    CHECK(display->default_for(VmId::Kr232).empty());
+    // Presentation is on by default: omitting `--display` opens a platform
+    // window, and a headless caller opts out with `--display=null`.
+    CHECK(display->default_for(VmId::Kr232) == "window");
+    CHECK(display->default_for(VmId::Kr216) == "window");
+
+    // The budget default is "no limit" on every VM, whatever its unit.
+    const OptionSpec* budget = find_option(kr32, "--max-steps");
+    REQUIRE(budget != nullptr);
+    for (const VmSpec& vm : krc::vmcli::kVms) {
+        CAPTURE(vm.id);
+        CHECK(budget->default_for(vm.id_value) == "0");
+    }
 
     const OptionSpec* source = find_option(kr232, "--display-source");
     REQUIRE(source != nullptr);
@@ -284,19 +295,29 @@ TEST_CASE("vmcli: the display options are declared per VM and validate values") 
         "image.kr232", "--quiet=1"};
     CHECK(parse(kr232, quiet_attached).code == ParseCode::UnknownOption);
 
-    // The generated help publishes the names on the VMs that carry them.
+    // The generated help publishes the names on the VMs that carry them, with the
+    // surface-1 defaults: `--display` presents in a window unless told otherwise,
+    // and `--max-steps` has no limit on every VM.
     const std::string kr232_help = krc::vmcli::help_text(kr232);
     CHECK(kr232_help.find("--display <auto|window|headless|null>") != std::string::npos);
+    CHECK(kr232_help.find("headless/null is the null backend (default: window)") !=
+          std::string::npos);
     CHECK(kr232_help.find("--display-source <auto|framebuffer|text>") !=
           std::string::npos);
     CHECK(kr232_help.find("--screenshot <path>") != std::string::npos);
+    CHECK(kr232_help.find("(unit: instructions; default: 0)") != std::string::npos);
     CHECK(kr232_help.find("--quiet") != std::string::npos);
     const std::string kr216_help = krc::vmcli::help_text(kr216);
     CHECK(kr216_help.find("--display <auto|window|headless|null>") != std::string::npos);
+    CHECK(kr216_help.find("(default: window)") != std::string::npos);
+    CHECK(kr216_help.find("(unit: instructions; default: 0)") != std::string::npos);
     CHECK(kr216_help.find("--display-source") == std::string::npos);
     const std::string kr32_help = krc::vmcli::help_text(kr32);
     CHECK(kr32_help.find("--display <") == std::string::npos);
+    CHECK(kr32_help.find("(unit: instructions; default: 0)") != std::string::npos);
     CHECK(kr32_help.find("--quiet") != std::string::npos);
+    const std::string kr16_help = krc::vmcli::help_text(kr16);
+    CHECK(kr16_help.find("(unit: cycles; default: 0)") != std::string::npos);
 }
 
 TEST_CASE("vmcli: a valued option accepts its value attached with =") {
@@ -570,7 +591,7 @@ TEST_CASE("vmcli: help is generated from a synthetic VmSpec and matches its gold
     CHECK(actual.find("usage: synth vm <image> [options] [-- guest args]") == 0);
     CHECK(actual.find("krvm surface 1") != std::string::npos);
     CHECK(actual.find("--synth.alpha") != std::string::npos);
-    CHECK(actual.find("(unit: ticks; default: 1000000)") != std::string::npos);
+    CHECK(actual.find("(unit: ticks; default: 0)") != std::string::npos);
 }
 
 TEST_CASE("vmcli: the schema document matches the checked-in byte golden") {
