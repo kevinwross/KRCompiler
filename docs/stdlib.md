@@ -20,7 +20,7 @@ below.
 | `<functional>` | fourteen function objects: `less`, `greater`, `less_equal`, `greater_equal`, `equal_to`, `not_equal_to`, `plus`, `minus`, `multiplies`, `divides`, `logical_and`, `logical_or`, `logical_not`, `negate` |
 | `<memory>` | `unique_ptr<T>`: move construction and assignment, deleted copy, destructor, `operator*`, `operator->`, `get`, `release`, `reset(pointer = 0)`, `swap`, `explicit operator bool`; `make_unique<T>(args...)` |
 | `<stdexcept>` | `logic_error`, `runtime_error`, `out_of_range`, `invalid_argument`, `length_error`, `overflow_error`, each built from a message |
-| `<string>` | heap-owned byte sequence: default, `const char*`, copy and move construction; copy and move assignment (the `const char*` assignment is unreachable — see below); `c_str`, `data`, `size`, `length`, `empty`, `operator[]`, `clear`, `reserve`; `append(const char*)`; `operator+=(const char*)`; free `==`, `!=`, `+` |
+| `<string>` | heap-owned byte sequence: default, `const char*`, copy and move construction; copy and move assignment (the `const char*` assignment is unreachable — see below); `c_str`, `data`, `size`, `length`, `empty`, `operator[]`, `clear`, `reserve`; `append(const char*)`, `append(const char*, size_t)`, `append(const string&)`; `operator+=(const char*)`, `operator+=(const string&)`; free `==`, `!=`, `+` |
 | `<tuple>` | `tuple<Ts...>` and `tuple<>` with named access (`.head`/`.tail`, `tuple_size`, `tuple_head`, `tuple_tail`) and `make_tuple` |
 | `<typeinfo>` | `type_info` with `name`, `raw_name`, `operator==`, `operator!=`, `before`, `hash_code`, and `bad_cast` |
 | `<utility>` | `move`, `swap` |
@@ -28,25 +28,28 @@ below.
 
 ## What shapes the headers
 
-Two front-end limits decide the shape of these headers, and a change to either
-would let the headers move closer to the standard:
+Two front-end rules decide the shape of these headers:
 
-1. **A member function is selected by name and constness, not by argument count
-   or type.** Two members of one name with different arities can be declared but
-   a call cannot select between them (`wrong number of arguments to function
-   call`), and a same-arity pair resolves to whichever was declared first.
-   Every shipped header therefore declares at most one signature per member
-   name; where the standard has several forms, the header either takes a
-   defaulted parameter (as `vector::erase` does) or omits the form.
+1. **A member function is selected by its argument list.** Overloads of one name
+   are ranked by argument count and then by the conversion sequence each
+   argument needs, the same rules an ordinary call uses; a call no overload can
+   serve, or that two equally good overloads leave ambiguous, is diagnosed
+   instead of taking the first declaration. A const receiver still selects the
+   const overload. Member function templates are absent, so the overloads are
+   ordinary functions.
 2. **A class-template typedef does not resolve as a member declaration's type**,
    so `iterator`/`const_iterator`/`size_type` typedefs are absent and `begin()`
    / `end()` return `T*`/`const T*`. A class template's constructor overloads do
    work, and default arguments do work.
 
-Free functions are likewise keyed by bare name, so a function or function
-template is never overloaded; `tuple_head` and `tuple_tail` are separate names
-rather than `get<I>`. Placement new, variadic templates, move construction and
-assignment, and a user-declared assignment operator are in place.
+The copy and move assignment operators are the exception to (1): assignment
+selects them from the operand's value category rather than as ordinary overloads,
+so an `operator=` taking a non-record parameter is not reachable through `a = b`.
+
+Free functions are keyed by bare name, so a function or function template is never
+overloaded; `tuple_head` and `tuple_tail` are separate names rather than `get<I>`.
+Placement new, variadic templates, move construction and assignment, and a
+user-declared assignment operator are in place.
 
 ## The vector element model
 
@@ -77,41 +80,37 @@ the same vector is safe even when the insert reallocates.
 range. Both shift the survivors left by assignment and destroy each removed
 element exactly once, and both return the position of the element that followed
 the removed ones (`end()` when the last element is removed). An empty range is a
-no-op. The range form is one declaration with a defaulted second parameter
-because of the member-overload limit above; the call syntax is the standard one.
+no-op. The range form is one declaration with a defaulted second parameter, so
+the call syntax is the standard one.
 
 The forms of `insert`/`erase` that are **not** provided are the fill form
 `insert(position, count, value)` and the range form
-`insert(position, first, last)`: both have a different argument count from the
-single-value form, so they cannot share its name. A program that needs them
-builds the result with repeated `insert`/`push_back` for now.
+`insert(position, first, last)`. They are absent from the shipping header rather
+than impossible to declare: member overloads can now carry different argument
+counts, so adding them is a header decision. A program that needs them builds the
+result with repeated `insert`/`push_back` for now.
 
 ## Declared but not reachable
 
-The `<string>` header declares four forms that cannot be reached. This is
-recorded rather than fixed here so the subset statement stays truthful:
+The `<string>` header declares one form that cannot be reached:
 
 | Declaration | What happens |
 |---|---|
-| `string::append(const char* text, size_t count)` | `error: wrong number of arguments to function call` — the single-argument `append` is selected |
-| `string::append(const string& other)` | `error: IR verifier: function 'main': call argument type mismatch` — the `const char*` overload is selected |
-| `string::operator+=(const string& other)` | `error: IR verifier: function 'main': call argument type mismatch` — the `const char*` overload is selected |
+| `string::operator=(const char*)` | `a = "literal"` reports `error: expression is not an lvalue` and then `store type does not match its pointer` |
 
-`string::operator=(const char*)` is the fourth unreachable declaration. The
-assignment path selects the copy or move assignment operator, not an operator
-taking a non-record parameter, so `a = "literal"` fails with `expression is not
-an lvalue` and then `store type does not match its pointer`. `a = std::string(...)`,
-`a = other_string` and `a = std::move(other)` work; the move assignment is
-selected for an rvalue operand and empties the source, as it does for `vector`. A
-fix is an API decision (re-shape the header to one signature per name) or a
-front-end change that resolves a member by its argument list; either lands with
+Assignment selects the copy or move assignment operator from the operand's value
+category, not an operator taking a non-record parameter, so the `const char*`
+assignment is never selected. `a = std::string(...)`, `a = other_string` and
+`a = std::move(other)` work; the move assignment is selected for an rvalue
+operand and empties the source, as it does for `vector`. A fix is a front-end
+change that resolves assignment operators by their argument list; it lands with
 its own tests.
 
 No other shipped header has an unreachable declaration. The const overload pairs
 in `<array>`, `<vector>` and `<string>` are reachable because constness is part
 of the member selection; constructors are selected by their argument list, so
-the `tuple` constructors work; and no other header declares two
-non-constructor members of one name.
+the `tuple` constructors work; and the `<string>` `append` and `operator+=`
+overloads are reachable by member overload resolution.
 
 ## Not in the subset
 
@@ -124,8 +123,8 @@ non-constructor members of one name.
   `iterator`/`const_iterator`/`size_type` typedefs, the count and range
   constructors, and `operator==`/`operator<`.
 - `string`: `push_back`, `pop_back`, `find`/`rfind`, `substr`, `compare`,
-  `insert`/`erase`, the relational operators other than `==`/`!=`, and the four
-  forms recorded above.
+  `insert`/`erase`, the relational operators other than `==`/`!=`, and the
+  `const char*` assignment recorded above.
 - `tuple`: `get<I>`, `tuple_cat`, `tie`, `apply` (member-function templates and
   function-template overloads are absent).
 

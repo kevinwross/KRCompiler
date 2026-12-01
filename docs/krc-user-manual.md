@@ -696,16 +696,18 @@ survivors down by assignment and destroy each removed element exactly once. The
 element type must be default-constructible and copy-assignable, and its own
 assignment operator runs for every shift, so a vector of a resource-owning type
 moves that resource rather than field-copying it. `erase` carries its range form
-as a defaulted second parameter because the front end cannot call two members of
-one name that differ in argument count.
+as a defaulted second parameter rather than a second declaration; that call
+syntax is the standard one.
 
-A front-end limit shapes all of these headers: a member function is selected by
-name and constness, not by its argument list, so a header declares at most one
-signature per member name. Some `<string>` declarations do not follow that rule
-and are not reachable — `append(const char*, size_t)`, `append(const string&)`,
-`operator+=(const string&)`, and `operator=(const char*)`; [stdlib.md](stdlib.md)
-records each failure. The rest of the subset compiles and runs on the targets
-that support C++.
+A same-name member function is selected by its argument list: candidates of the
+matching arity are ranked by the same conversion rules an ordinary call uses, so
+`f(int)` and `f(const char*)` both work, and a call no overload can serve is
+diagnosed as not viable or ambiguous instead of taking the first declaration. A
+class's copy and move assignment operators are still selected for assignment by
+their operand rather than as ordinary overloads, so `<string>`'s
+`operator=(const char*)` is not reachable; [stdlib.md](stdlib.md) records it and
+the subset that does work. The rest of the subset compiles and runs on the
+targets that support C++.
 
 Exceptions use the C++ ABI runtime — `libkrcrt.kro` on KR32, `libc.c` on KR216,
 `libc_full.c` on KR232 — plus `eh.s`. A program that throws must link both,
