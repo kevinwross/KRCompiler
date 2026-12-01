@@ -14,6 +14,7 @@ using krc::frontend::Parser;
 using krc::frontend::Preprocessor;
 using krc::frontend::Sema;
 using krc::frontend::SourceManager;
+using krc::frontend::TypeKind;
 
 namespace {
 
@@ -254,3 +255,65 @@ int main() {
     CHECK(result.had_errors);
 }
 
+TEST_CASE("A declared noexcept function type carries the contract") {
+    // The exception specification belongs to the function type, so a pointer
+    // whose element is a `noexcept` function declares a non-throwing contract
+    // (ADR 0068 amendment 2026-12-01). `noexcept(false)` and an unannotated
+    // declaration are potentially throwing.
+    SourceManager sources;
+    DiagnosticEngine diagnostics(sources);
+    const auto file = sources.add_buffer("test.cpp", R"SRC(
+typedef void (*Hook)();
+typedef void (*NoThrowHook)() noexcept;
+typedef void (*OptOutHook)() noexcept(false);
+typedef int (*ReturningHook)() noexcept;
+void plain() noexcept;
+struct Handler {
+    void throwing();
+    void quiet() const noexcept;
+};
+)SRC");
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    Preprocessor preprocessor(sources, diagnostics, profile);
+    auto tokens = preprocessor.preprocess(file);
+    Parser parser(std::move(tokens), diagnostics, sources, true);
+    auto ast = parser.parse_translation_unit();
+    REQUIRE(ast);
+    REQUIRE_FALSE(parser.had_error());
+    Sema sema(diagnostics, profile, true);
+    sema.analyze(*ast);
+    REQUIRE_FALSE(diagnostics.has_errors());
+
+    const auto function_pointer_flag = [&](std::string_view name) {
+        const auto symbol = sema.global_symbol(name);
+        REQUIRE(symbol.has_value());
+        REQUIRE(symbol->type);
+        REQUIRE(symbol->type->kind == TypeKind::Pointer);
+        REQUIRE(symbol->type->element);
+        REQUIRE(symbol->type->element->kind == TypeKind::Function);
+        return symbol->type->element->is_noexcept;
+    };
+    CHECK_FALSE(function_pointer_flag("Hook"));
+    CHECK(function_pointer_flag("NoThrowHook"));
+    CHECK_FALSE(function_pointer_flag("OptOutHook"));
+    CHECK(function_pointer_flag("ReturningHook"));
+
+    // A function declaration's own type carries it too, which is what a cast
+    // call reads when it converts the function's address to a pointer type.
+    const auto plain = sema.global_symbol("plain");
+    REQUIRE(plain.has_value());
+    REQUIRE(plain->type);
+    REQUIRE(plain->type->kind == TypeKind::Function);
+    CHECK(plain->type->is_noexcept);
+
+    // A member function's declared type is part of the record's metadata.
+    const auto handler = sema.type_named("Handler");
+    REQUIRE(handler);
+    REQUIRE(handler->kind == TypeKind::Record);
+    REQUIRE(handler->record);
+    for (const auto& method : handler->record->methods) {
+        REQUIRE(method.type);
+        REQUIRE(method.type->kind == TypeKind::Function);
+        CHECK(method.type->is_noexcept == (method.name == "quiet"));
+    }
+}

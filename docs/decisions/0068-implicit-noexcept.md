@@ -323,3 +323,94 @@ shapes and adds a file-scope pointer whose initialiser is a call; it requires 42
 on both targets. `test_irgen.cpp` pins the constant `ConstantAddressArray`
 initialiser for `f`, `&f` and `(Hook)f`, the resulting terminate pad, and the
 absence of a pad for a file-scope pointer with a dynamic initialiser.
+
+## Amendment: a declared-noexcept pointer type is the contract (2026-12-01)
+
+The previous amendment's dynamic-target rule left the callee value's declared
+type unread: a call through a `noexcept` function-pointer variable was treated
+as a dynamic target and its exception propagated, even though the program had
+declared that call non-throwing. A function pointer's type is itself a contract,
+and the call site can read it without knowing the value.
+
+### The model
+
+- The front end records a function type's exception specification as a flag on
+  the function type (`frontend::Type::is_noexcept`, set from the parser's
+  `noexcept` label; `noexcept(false)` and an unannotated declarator are
+  potentially throwing). A pointer type whose element is such a function type
+  declares a non-throwing contract wherever the pointer is read: a variable, a
+  record member, an array element, a parameter, or a cast.
+- IRGen maps the flag onto the IR function type (`ir::Type::is_noexcept`). The
+  flag is part of IR type identity, so a conversion between a non-throwing and a
+  potentially throwing function-pointer type is an explicit `bitcast` rather
+  than an identity conversion. The shared call builder treats a call whose
+  callee value has a pointer-to-`noexcept`-function type as non-throwing and
+  routes it into the function's `noexcept.pad`, exactly as it routes a
+  classified direct call. The test is applied in addition to the
+  statically-known-target rule, so the declared type is enforced even when the
+  value cannot be proved; when the value is also provable those rules agree.
+- The contract belongs to the **type**, not to the stored value. A `noexcept`
+  function's address assigned to a `noexcept` pointer keeps the contract when
+  the pointer is later reassigned, because every call reads the pointer's
+  declared type. A pointer whose declared type is `noexcept(false)` or
+  unannotated keeps propagating even when its initialiser named a `noexcept`
+  function, because that type says the call may throw.
+- C++ makes a conversion from a potentially throwing function type to a
+  `noexcept` pointer type ill-formed. That conversion is not diagnosed here; in
+  such a program the pointer's declared contract governs, so the call terminates
+  where the target may throw. This is the same stance the earlier amendment
+  takes on an ill-formed `noexcept(false)` override of a non-throwing virtual
+  destructor.
+- A virtual call whose statically selected declaration is an explicit `noexcept`
+  virtual function is now enforced too: the dispatch bitcast names the declared
+  method's function type, so the same rule applies. [except.spec] requires every
+  override of a non-throwing virtual function to be non-throwing, so the rule is
+  sound for a valid program. This closes one of the shapes the previous
+  amendment listed as not enforced.
+
+### What is still not enforced
+
+- **A pointer whose declared type carries no contract and whose target is not
+  statically known.** The value is dynamic and the type says the call may throw,
+  so the exception propagates. This is the previous amendment's dynamic rule,
+  unchanged: a blanket terminate at every indirect call was rejected because a
+  `noexcept(false)` target may legally throw.
+- **A function known only as an external symbol with no declarator in this
+  translation unit.** Its own specification is not available, so a cast call
+  through an unannotated pointer type is enforced only when the pointer type
+  says `noexcept`.
+- **A pointer whose initialiser is not a constant address**, which stays a
+  run-time store: the type rule applies to a call through it, the
+  statically-known-target rule does not.
+- The earlier amendment's initialiser rule is unchanged for an unannotated
+  pointer type: a file-scope constant initialiser naming one function still
+  supplies the target's specification at the call site even after a later store.
+
+### ABI and IR
+
+No object, symbol, calling-convention or layout change. The flag is internal to
+the compiler's function type and appears only in `--dump-ir`, as
+`fn(...) noexcept -> ...`; the IR type cache keys on it and `same_type`
+distinguishes the two specifications, so a conversion between them is an
+explicit `bitcast`. No backend reads the flag, no instruction byte, symbol or
+format depends on it, and a unit that never converts between the two
+specifications emits identical bytes. A unit that does convert gains that
+bitcast's source-line label, so its assembly (and therefore the object's debug
+label numbering) differs from the previous revision by the label's number alone
+— a debug-data difference, not an ABI or format one.
+
+### Evidence
+
+`function_pointer_type_noexcept_terminate.cpp` repoints a `noexcept`-typed
+pointer at a `noexcept` function that throws and requires exit 134 on KR32 and
+KR232; at the previous revision the same program let the exception propagate to
+its catch-all handler and the row read exit 1. `function_pointer_type_not_enforced.cpp`
+catches the exceptions from a `noexcept(false)`-typed pointer and an unannotated
+one and requires 42 on both targets, before and after. `test_irgen.cpp` pins the
+terminate pad for the reassigned pointer variable, the function-pointer
+parameter, the record member and the array element, the absence of a pad for the
+`noexcept(false)` and unannotated shapes, the mapped record field type, and the
+terminate pad on a dynamically dispatched call to a declared `noexcept` virtual
+function; `test_sema.cpp` pins the front-end flag for a `noexcept` pointer, a
+`noexcept(false)` pointer, an unannotated pointer, a return type and a member
+function; `test_ir.cpp` pins the IR type identity and its printed form.

@@ -3146,7 +3146,10 @@ int main() {
     CHECK(block_calls(*pad, "__krc_eh_terminate"));
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
-    CHECK(out.str().find("invoke void %function.ptr()") != std::string::npos);
+    // `refuse` carries the `noexcept` specification in its function type, so the
+    // cast to the unannotated `Hook` is a real type-changing bitcast and the call
+    // names that cast value (ADR 0068 amendment 2026-12-01).
+    CHECK(out.str().find("invoke void %cast()") != std::string::npos);
 }
 
 TEST_CASE("A file-scope copy initialiser runs the copy constructor") {
@@ -3255,6 +3258,133 @@ int main() {
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
     CHECK(out.str().find("invoke void %handler.load()") != std::string::npos);
+}
+
+TEST_CASE("An indirect call through a declared noexcept pointer type terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void spare() noexcept {}
+void refuse() noexcept {
+    Error error;
+    error.code = 1;
+    throw error;
+}
+typedef void (*Hook)() noexcept;
+typedef void (*LooseHook)();
+
+void via_variable() {
+    Hook hook = spare;
+    hook = refuse;
+    hook();
+}
+void via_parameter(Hook hook) {
+    hook();
+}
+struct Holder { Hook hook; };
+void via_record() {
+    Holder holder;
+    holder.hook = refuse;
+    holder.hook();
+}
+void via_array() {
+    Hook hooks[1];
+    hooks[0] = refuse;
+    hooks[0]();
+}
+void plain() {
+    LooseHook hook = refuse;
+    hook();
+}
+int main() { return 0; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The declared type says the call cannot throw, so the callee value does not
+    // have to be known: every indirect call through this pointer type unwinds
+    // into the function's terminate pad (ADR 0068 amendment 2026-12-01). The
+    // pointer is reassigned first, assigned into a record member and into an
+    // array element, and passed as a parameter; the contract is the type's.
+    for (const auto* function :
+         {"via_variable", "via_parameter", "via_record", "via_array"}) {
+        const auto* pad = block_named(*generated.module, function, "noexcept.pad");
+        REQUIRE(pad != nullptr);
+        CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    }
+    // A pointer whose declared type is unannotated still propagates: terminating
+    // every indirect call would turn a legal `noexcept(false)` target into exit
+    // 134.
+    CHECK(block_named(*generated.module, "plain", "noexcept.pad") == nullptr);
+    // The specification survives the mapping into the pointer-to-function type
+    // and into a record field.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("%Holder = type {ptr<fn(...) noexcept -> void>}") !=
+          std::string::npos);
+}
+
+TEST_CASE("A noexcept(false) pointer type keeps the potentially-throwing rule") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuse() noexcept {
+    Error error;
+    error.code = 1;
+    throw error;
+}
+typedef void (*OptOutHook)() noexcept(false);
+typedef void (*LooseHook)();
+void via_opt_out() {
+    OptOutHook hook = refuse;
+    hook();
+}
+void via_loose() {
+    LooseHook hook = refuse;
+    hook();
+}
+int main() { return 0; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // `noexcept(false)` and an unannotated function type are potentially
+    // throwing, so an escaping exception propagates to the enclosing handler.
+    CHECK(block_named(*generated.module, "via_opt_out", "noexcept.pad") == nullptr);
+    CHECK(block_named(*generated.module, "via_loose", "noexcept.pad") == nullptr);
+}
+
+TEST_CASE("A virtual call to a declared noexcept virtual function terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual void run() noexcept {}
+    virtual ~Base() {}
+};
+struct Derived : Base {
+    void run() noexcept override {}
+};
+int main() {
+    Base* object = new Derived();
+    try {
+        object->run();
+    } catch (...) {
+        return 1;
+    }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The dispatch bitcast names the statically selected declaration's function
+    // type, which carries the specification, so the dynamic call routes into the
+    // terminate pad (ADR 0068 amendment 2026-12-01). [except.spec] requires every
+    // override of a non-throwing virtual to be non-throwing, so a valid program
+    // cannot reach this pad.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("invoke void %vfn.ptr(") != std::string::npos);
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
 }
 
 TEST_CASE("A direct call to an explicitly noexcept function terminates") {

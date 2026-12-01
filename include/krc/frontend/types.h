@@ -113,6 +113,12 @@ struct Type {
     std::vector<TypePtr> parameters;
     bool variadic = false;
     bool has_prototype = false;
+    // The exception specification of a function type: true for `noexcept` and
+    // `noexcept(true)`, false for `noexcept(false)` and for an unannotated
+    // declaration. A pointer whose element carries this flag declares a
+    // non-throwing contract, which IRGen enforces at an indirect call (ADR 0068
+    // amendment 2026-12-01).
+    bool is_noexcept = false;
     std::size_t default_argument_count = 0;
 
     std::shared_ptr<RecordInfo> record;

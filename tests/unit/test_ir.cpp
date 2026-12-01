@@ -206,6 +206,26 @@ TEST_CASE("IR types and constants print structurally") {
     CHECK(type_to_string(module.types().bool_type()) == "i1");
     CHECK(type_to_string(module.constant_int(i32, 7)->type) == "i32");
 }
+
+TEST_CASE("A function type records its declared noexcept specification") {
+    // The specification is part of the function type, so a pointer to a
+    // non-throwing function and a pointer to a potentially throwing one are
+    // different IR types and a conversion between them is explicit (ADR 0068
+    // amendment 2026-12-01). The printer exposes the difference.
+    Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto throwing = module.types().function_type(i32, {});
+    const auto non_throwing =
+        module.types().function_type(i32, {}, false, false, true);
+    CHECK_FALSE(throwing->is_noexcept);
+    CHECK(non_throwing->is_noexcept);
+    CHECK_FALSE(same_type(throwing, non_throwing));
+    CHECK(same_type(non_throwing,
+                    module.types().function_type(i32, {}, false, false, true)));
+    CHECK(type_to_string(throwing) == "fn() -> i32");
+    CHECK(type_to_string(non_throwing) == "fn() noexcept -> i32");
+}
+
 TEST_CASE("IR accepts a typed byte image and rejects a malformed one") {
     // A ConstantDataArray is the data-section image of its own type (ADR 0072),
     // not only an i8 array: a floating scalar or a record whose constants are

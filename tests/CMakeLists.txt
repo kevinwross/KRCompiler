@@ -1192,6 +1192,58 @@ if(TARGET krc)
         set_tests_properties(krc_run_function_pointer_not_enforced_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_not_enforced_kr232)
 
+        # A pointer whose declared type is `noexcept` is non-throwing on KR232
+        # too: the reassigned pointer's call terminates with 134.
+        add_test(NAME krc_link_function_pointer_type_noexcept_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_noexcept_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_noexcept_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_function_pointer_type_noexcept_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_noexcept_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_function_pointer_type_noexcept_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_function_pointer_type_noexcept_terminate_kr232)
+
+        # A `noexcept(false)` or unannotated pointer type stays potentially
+        # throwing on KR232: both exceptions reach their handlers (42).
+        add_test(NAME krc_link_function_pointer_type_not_enforced_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_not_enforced.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_not_enforced_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_function_pointer_type_not_enforced_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_not_enforced_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_function_pointer_type_not_enforced_kr232 PROPERTIES
+            DEPENDS krc_link_function_pointer_type_not_enforced_kr232)
+
         # A goto out of a destructor scope or a catch handler runs those
         # cleanups on KR232 too; 42 only if every one happened.
         add_test(NAME krc_link_goto_cleanup_kr232
@@ -3281,6 +3333,29 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_not_enforced_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # A pointer whose declared type carries a non-throwing contract is enforced
+    # without proving the value: the reassigned `noexcept` pointer's call
+    # terminates, while `noexcept(false)` and unannotated pointers propagate
+    # (ADR 0068 amendment 2026-12-01).
+    add_test(NAME krc_link_function_pointer_type_noexcept_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_noexcept_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_noexcept_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_function_pointer_type_not_enforced
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_not_enforced.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_not_enforced_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # The two indirect paths the noexcept amendment routes through, without an
     # exception: deleting through the vtable's destructor slot runs the derived
     # destructor, and a no-capture lambda called through its function pointer
@@ -3932,6 +4007,25 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_not_enforced PROPERTIES
             DEPENDS krc_link_function_pointer_not_enforced)
+
+        # A declared `noexcept` pointer type terminates; `noexcept(false)` and
+        # unannotated pointer types keep propagating (ADR 0068 amendment).
+        add_test(NAME krc_run_function_pointer_type_noexcept_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_noexcept_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_function_pointer_type_noexcept_terminate PROPERTIES
+            DEPENDS krc_link_function_pointer_type_noexcept_terminate)
+        add_test(NAME krc_run_function_pointer_type_not_enforced
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_not_enforced_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_function_pointer_type_not_enforced PROPERTIES
+            DEPENDS krc_link_function_pointer_type_not_enforced)
 
         # The plain indirect paths: a virtual delete runs the derived destructor
         # and a lambda called through its function pointer returns the body's

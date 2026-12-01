@@ -4285,7 +4285,20 @@ ir::Instruction* CIRGen::create_call_instruction(ir::Value* callee,
             callee->kind != ir::ValueKind::Function) {
             contract = known_callee(callee);
         }
+        // A function pointer whose declared type says `noexcept` carries the
+        // contract itself (ADR 0068 amendment 2026-12-01): the callee value does
+        // not have to be known, because the type the program calls through says
+        // the call cannot throw. A pointer whose type is unannotated or
+        // `noexcept(false)` keeps the dynamic rule above.
+        bool declared_non_throwing = false;
+        if (callee != nullptr && callee->type != nullptr &&
+            callee->type->kind == ir::TypeKind::Pointer &&
+            callee->type->element != nullptr &&
+            callee->type->element->kind == ir::TypeKind::Function) {
+            declared_non_throwing = callee->type->element->is_noexcept;
+        }
         const bool non_throwing =
+            declared_non_throwing ||
             (contract != nullptr && noexcept_functions_.count(contract) != 0) ||
             (contract != nullptr && unwinding_cleanup_ &&
              destructor_functions_.count(contract) != 0);

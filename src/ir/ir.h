@@ -42,6 +42,12 @@ struct Type {
     const Type* return_type = nullptr;
     std::vector<const Type*> parameters;
     bool variadic = false;
+    // The declared exception specification of a function type: true for
+    // `noexcept`/`noexcept(true)`. A call through a value whose type is a
+    // pointer to such a function is non-throwing, so an exception that escapes
+    // it terminates through `noexcept.pad`. ABI-neutral: this is not part of any
+    // layout or symbol (ADR 0068 amendment 2026-12-01).
+    bool is_noexcept = false;
     // The declaration had no prototype (`int f();`), so a call passes every
     // argument on the stack (docs/abi-*.md). Distinct from `variadic`, which has
     // a prototype and pushes only the arguments past the fixed ones.
@@ -81,7 +87,8 @@ public:
     [[nodiscard]] TypePtr union_type(std::string name, std::vector<TypePtr> fields,
                                      std::vector<std::string> field_names = {});
     [[nodiscard]] TypePtr function_type(TypePtr return_type, std::vector<TypePtr> parameters,
-                                        bool variadic = false, bool unprototyped = false);
+                                        bool variadic = false, bool unprototyped = false,
+                                        bool is_noexcept = false);
 
     [[nodiscard]] const std::vector<TypePtr>& named_types() const { return named_types_; }
 
@@ -105,7 +112,7 @@ private:
     // the right type.
     std::map<TypePtr, TypePtr> pointers_;
     std::map<std::pair<TypePtr, std::uint64_t>, TypePtr> arrays_;
-    std::map<std::tuple<TypePtr, std::vector<TypePtr>, bool, bool>, TypePtr> functions_;
+    std::map<std::tuple<TypePtr, std::vector<TypePtr>, bool, bool, bool>, TypePtr> functions_;
 };
 
 [[nodiscard]] bool same_type(TypePtr left, TypePtr right);

@@ -1413,12 +1413,15 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
             std::vector<TypePtr> parameters;
             bool variadic = false;
             bool has_prototype = false;
+            bool is_noexcept = false;
             std::size_t default_count = 0;
             for (const auto& label : node.labels) {
                 if (label == "variadic") {
                     variadic = true;
                 } else if (label == "prototype") {
                     has_prototype = true;
+                } else if (label == "noexcept") {
+                    is_noexcept = true;
                 }
             }
             for (std::size_t index = 1; index < node.children.size(); ++index) {
@@ -1435,6 +1438,10 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
             if (type) {
                 auto updated = std::make_shared<Type>(*type);
                 updated->default_argument_count = default_count;
+                // The specification belongs to the function type, not to one
+                // declaration of it: a pointer to this type carries the contract
+                // wherever the pointer is called (ADR 0068 amendment).
+                updated->is_noexcept = is_noexcept;
                 type = std::move(updated);
             }
             break;

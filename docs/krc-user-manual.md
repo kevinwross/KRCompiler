@@ -740,16 +740,21 @@ propagating to an enclosing handler: that covers a destructor that throws while
 the stack is already unwinding, a by-value parameter's copy constructor, a
 `delete` that dispatches through a virtual destructor slot, and a call inside a
 lambda body invoked through its function pointer
-([ADR 0068](decisions/0068-implicit-noexcept.md), with its 2026-11-30
+([ADR 0068](decisions/0068-implicit-noexcept.md), with its dated
 amendments). A function declared `noexcept` carries the same contract wherever it
-is called directly, and an indirect call enforces it when the compiler can prove
-the target: a cast call such as `((Hook)target)()`, or a pointer loaded from a
-constant initializer naming one function — a file-scope function pointer
-initialised with a function address is such an initializer. A call through a
-function pointer whose
-target is not statically known is not routed to a terminate pad, because a
-`noexcept(false)` target may legally throw. A synthesized member destructor or
-global constructor/destructor wrapper owns the pad its own destructor calls need.
+is called directly, and an indirect call enforces the contract it can prove: the
+declared type of a function pointer — a pointer whose element type is
+`noexcept` — is itself a non-throwing contract, so a call through it terminates
+without the compiler having to know which function it names, and the contract
+stays with the pointer's type across assignment. Otherwise an indirect call is
+enforced when the compiler can prove the target: a cast call such as
+`((Hook)target)()`, or a pointer loaded from a constant initializer naming one
+function — a file-scope function pointer initialised with a function address is
+such an initializer. A call through a function pointer whose type carries no
+contract and whose target is not statically known is not routed to a terminate
+pad, because a `noexcept(false)` target may legally throw. A synthesized member
+destructor or global constructor/destructor wrapper owns the pad its own
+destructor calls need.
 
 ## 11. Command reference
 

@@ -1383,7 +1383,8 @@ ir::TypePtr CIRGen::map_function_type(frontend::TypePtr type) {
                                  : mapped);
     }
     return module_->types().function_type(map_type(type->return_type), std::move(parameters),
-                                         type->variadic, !type->has_prototype);
+                                         type->variadic, !type->has_prototype,
+                                         type->is_noexcept);
 }
 
 bool CIRGen::is_memory_class_argument(ir::TypePtr type) const {
@@ -1741,7 +1742,7 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
     }
     const auto ir_type = module_->types().function_type(
         map_type(frontend_type->return_type), std::move(parameters),
-        frontend_type->variadic);
+        frontend_type->variadic, false, frontend_type->is_noexcept);
     const bool is_constructor = method_name == class_name;
     const bool is_assignment = method_name == "operator=";
     const auto parameter_count = frontend_type->parameters.size();
@@ -2022,7 +2023,7 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                         }
                         const auto ir_type = module_->types().function_type(
                             map_type(declared_type->return_type), std::move(parameters),
-                            declared_type->variadic);
+                            declared_type->variadic, false, declared_type->is_noexcept);
                         const std::string mangled =
                             is_constructor
                                 ? record->tag + "_ctor_" +
@@ -2173,7 +2174,7 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
             }
             const auto ir_type = module_->types().function_type(
                 map_type(frontend_type->return_type), std::move(parameters),
-                frontend_type->variadic);
+                frontend_type->variadic, false, frontend_type->is_noexcept);
             const auto mangled =
                 is_constructor
                     ? record->tag + "_ctor_" + std::to_string(parameter_count) +
@@ -2267,7 +2268,7 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
             }
             const auto ir_type = module_->types().function_type(
                 map_type(method.type->return_type), std::move(parameters),
-                method.type->variadic);
+                method.type->variadic, false, method.type->is_noexcept);
             auto* function = module_->add_function(
                 mangle_method(record->tag, method.name), ir_type,
                 ir::Linkage::Weak, false);

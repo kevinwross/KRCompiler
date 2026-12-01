@@ -417,8 +417,9 @@ TypePtr TypeContext::union_type(std::string name, std::vector<TypePtr> fields,
 }
 
 TypePtr TypeContext::function_type(TypePtr return_type, std::vector<TypePtr> parameters,
-                                   bool variadic, bool unprototyped) {
-    const auto key = std::make_tuple(return_type, parameters, variadic, unprototyped);
+                                   bool variadic, bool unprototyped, bool is_noexcept) {
+    const auto key =
+        std::make_tuple(return_type, parameters, variadic, unprototyped, is_noexcept);
     const auto found = functions_.find(key);
     if (found != functions_.end()) {
         return found->second;
@@ -429,6 +430,7 @@ TypePtr TypeContext::function_type(TypePtr return_type, std::vector<TypePtr> par
     type.parameters = std::move(parameters);
     type.variadic = variadic;
     type.unprototyped = unprototyped;
+    type.is_noexcept = is_noexcept;
     const auto built = make(std::move(type));
     functions_.emplace(key, built);
     return built;
@@ -468,6 +470,7 @@ bool same_type(TypePtr left, TypePtr right) {
     case TypeKind::Function:
         if (left->variadic != right->variadic ||
             left->unprototyped != right->unprototyped ||
+            left->is_noexcept != right->is_noexcept ||
             !same_type(left->return_type, right->return_type) ||
             left->parameters.size() != right->parameters.size()) {
             return false;
@@ -541,12 +544,15 @@ std::string type_to_string(TypePtr type) {
             return "%" + type->name;
         }
         return "<{" + join_types(type->fields) + "}>";
-    case TypeKind::Function:
+    case TypeKind::Function: {
+        const std::string specifier = type->is_noexcept ? " noexcept" : "";
         if (type->unprototyped) {
-            return "fn(...) -> " + type_to_string(type->return_type);
+            return "fn(...)" + specifier + " -> " + type_to_string(type->return_type);
         }
         return "fn(" + join_types(type->parameters) + ")" +
-               (type->variadic ? ", ..." : "") + " -> " + type_to_string(type->return_type);
+               (type->variadic ? ", ..." : "") + specifier + " -> " +
+               type_to_string(type->return_type);
+    }
     }
     return "<unknown>";
 }

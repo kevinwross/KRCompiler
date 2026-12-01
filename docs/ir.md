@@ -47,11 +47,20 @@ ptr<T>
 [N x T]
 { T, ... }          struct / tuple
 <{ T, ... }>        union
-fn(T, ...) -> T     function
+fn(T, ...) [noexcept] -> T     function
 %name               named struct or union
 ```
 
 `i1` is the boolean type. Integer widths are explicit; signedness is carried by the operation (`sdiv` vs `udiv`, `icmp slt` vs `icmp ult`), not by the type. `wchar_t`, `char16_t`, and `char32_t` lower to target integers. References lower to `ptr<T>`; source-level reference types remain in debug metadata. Address space is always 0 in v1.0.
+
+The optional `noexcept` marks a function type declared non-throwing
+([ADR 0068](decisions/0068-implicit-noexcept.md)). It is part of the type's
+identity: `fn() noexcept -> void` and `fn() -> void` are different types, so a
+conversion between pointers to them is an explicit `bitcast`. A call through a
+pointer to a `noexcept` function type is a non-throwing call. No backend reads
+the marker; it changes no layout, no symbol, and no instruction byte, and a
+source that converts between the two specifications only gains that conversion's
+`bitcast` (with its source-line label) in the dump and assembly.
 
 Named structs/unions are declared before use:
 
