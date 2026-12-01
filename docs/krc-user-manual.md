@@ -662,7 +662,22 @@ assignment operator`. A member initialiser's prvalue, such as
 `Outer() : inner(Inner(5))` or one returned by a call (`inner(make_inner())`),
 initialises the member in place: the constructor runs once and no copy or move
 constructor runs. A file-scope `S copy(source);` copy-initialises the global from
-the lvalue of the same class, so the copy constructor runs.
+the lvalue of the same class, so the copy constructor runs. A file-scope
+`S by_value(5);` or `S by_value{5};` calls the constructor that matches its
+arguments, so a class that declares both a default and a value constructor gets
+the value one; a bare `S by_default;` still default-constructs.
+
+A constant global initialiser is written into the object's data section where the
+object format can hold it. In particular a floating-point constant — a literal, a
+signed or integer-converted literal, or a floating array element or record member
+— is emitted as data bytes holding the target's IEEE bit pattern at the type's
+width, not as a zero fill plus a later store, so a translation unit that never
+runs a global initialiser still reads the value. `float` is binary32 on KR32 and
+KR216 and binary64 on KR232; KR16 has no floating-point type. A block-scope
+static with a constant initialiser takes the same path. An initialiser that is
+not a constant expression keeps a run-time store in the `__krc_init_globals` of
+the translation unit that defines `main`, and a pointer initialised with a string
+literal or function address is stored as the relocated address.
 
 Known limits:
 
