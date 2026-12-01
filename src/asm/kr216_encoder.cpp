@@ -1,5 +1,6 @@
 #include "asm/kr216_encoder.h"
 
+#include <algorithm>
 #include <set>
 
 namespace krc::asmkr216 {
@@ -1305,6 +1306,12 @@ bool assemble_text(std::string_view source, AssembledProgram& out, std::string& 
                     while (out.bytes.size() % alignment != 0) out.bytes.push_back(0);
                 } else {
                     auto& section = out.data_sections[current_section - 1];
+                    // The section record must claim the strictest boundary its
+                    // contents were padded to, or the linker can place the
+                    // section base on a weaker one and the padding reaches a
+                    // misaligned address.
+                    section.alignment =
+                        std::max<std::uint32_t>(section.alignment, alignment);
                     if (section.type == 4) {
                         section.size = (section.size + alignment - 1) / alignment * alignment;
                     } else {

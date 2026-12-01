@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "asm/kr232_assembler.h"
 #include "asm/kr32_assembler.h"
 #include "backend/kr16_backend.h"
 #include "backend/kr232_backend.h"
@@ -200,6 +201,64 @@ int main(void) {
     };
     CHECK(has_symbol(".str.0"));
     CHECK(has_symbol("putchar"));
+}
+
+TEST_CASE("KR32 emits a global's declared alignment") {
+    const auto generated = generate(
+        "char narrow = 1;\n"
+        "double wide = 2.5;\n"
+        "int word = 3;\n");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    // The `.align` value is the declaration's alignment, not a fixed four: a
+    // `double` asks for eight, a `char` for one, an `int` for four.
+    CHECK(assembly->find("        .align 1\nnarrow:") != std::string::npos);
+    CHECK(assembly->find("        .align 8\nwide:") != std::string::npos);
+    CHECK(assembly->find("        .align 4\nword:") != std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+    // The tracked maximum is what the KRO writer puts in the section record, so
+    // the linker aligns the merged `.data` base to the same boundary.
+    CHECK(assembled.data_alignment == 8);
+}
+
+TEST_CASE("KR232 emits a global's declared alignment") {
+    const auto generated = generate_for(
+        "char narrow = 1;\n"
+        "double wide = 2.5;\n",
+        krc::target::TargetId::Kr232, false);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    CHECK(assembly->find("  .align 8\nwide:") != std::string::npos);
+    CHECK(assembly->find("  .align 1\nnarrow:") != std::string::npos);
+
+    krc::asm_kr232::AssembledProgram program;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(
+        krc::asm_kr232::assemble(*assembly, "globals.c", program, assemble_error),
+        assemble_error);
+    // The assembler raises the section's recorded alignment to the strictest
+    // directive, which the object writer carries to the linker.
+    CHECK(program.program.sections[1].alignment == 8);
 }
 
 TEST_CASE("C IRGen lowers structs and recursive pointers") {

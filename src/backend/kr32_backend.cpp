@@ -996,8 +996,17 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
             out += "        .extern " + global->name + "\n";
             continue;
         }
+        // The IR global carries the alignment IRGen gave the declaration (its
+        // natural type alignment, raised by `alignas`); a synthesized global may
+        // have none, so the type's own alignment stands in, capped at the widest
+        // alignment a scalar can use. A fixed four aligned a `double` to four and
+        // put it at an address four past the section base.
+        const auto natural =
+            std::min<std::uint64_t>(global->element_type ? align_of(global->element_type) : 1, 8);
+        const auto alignment = std::max<std::uint64_t>(
+            static_cast<std::uint64_t>(global->alignment), natural);
         out += "        .data\n";
-        out += "        .align 4\n";
+        out += "        .align " + std::to_string(alignment) + "\n";
         out += global->name + ":\n";
         if (global->name.empty() || global->name.front() != '.') {
             if (global->weak) {

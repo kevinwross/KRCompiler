@@ -349,6 +349,28 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             }
             continue;
         }
+        // `.align N` pads the current section to an N-byte boundary and raises
+        // that section's recorded alignment to N. The record is what the linker
+        // aligns the merged section's base to, so a global's in-section padding
+        // reaches a real aligned address.
+        if (line.rfind(".align", 0) == 0) {
+            const std::string rest = trim(line.substr(6));
+            char* stop = nullptr;
+            const unsigned long boundary = std::strtoul(rest.c_str(), &stop, 10);
+            if (rest.empty() || stop == nullptr || *stop != '\0' || boundary == 0 ||
+                (boundary & (boundary - 1)) != 0) {
+                error = "line " + std::to_string(line_number) +
+                        ": .align needs a positive power-of-two boundary";
+                return false;
+            }
+            std::vector<std::uint8_t>& bytes = section_bytes(current_section);
+            while (bytes.size() % boundary != 0) {
+                bytes.push_back(0);
+            }
+            Section& section = out.program.sections[current_section];
+            section.alignment = std::max<std::uint64_t>(section.alignment, boundary);
+            continue;
+        }
         if (line.rfind(".word", 0) == 0 || line.rfind(".byte", 0) == 0) {
             const bool word = line.rfind(".word", 0) == 0;
             const std::string rest = trim(line.substr(word ? 5 : 5));

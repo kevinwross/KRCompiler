@@ -759,6 +759,11 @@ private:
     std::size_t text_size_ = 0;
     std::size_t data_size_ = 0;
     std::size_t exception_size_ = 0;
+    // The strictest `.align` boundary used while `.data` was current, reported
+    // through `AssemblyResult::data_alignment`. The four-byte word is the floor:
+    // it is the alignment every KR32 object's `.data` had before this directive
+    // was tracked, and a `.align` smaller than it lowers nothing.
+    std::uint32_t data_alignment_ = 4;
     std::uint32_t data_base_ = 0;
 };
 
@@ -989,6 +994,10 @@ bool Assembler::layout(std::string& error) {
             std::int64_t alignment = 0;
             parse_integer(item.operands.front(), alignment);
             const auto target = static_cast<std::size_t>(alignment);
+            if (item.section == Section::Data) {
+                data_alignment_ = std::max<std::uint32_t>(
+                    data_alignment_, static_cast<std::uint32_t>(target));
+            }
             section_offset(item.section) = align_to(section_offset(item.section), target);
             item.offset = section_offset(item.section);
             continue;
@@ -1024,7 +1033,8 @@ bool Assembler::layout(std::string& error) {
     text_size_ = text_offset;
     data_size_ = data_offset;
     exception_size_ = exception_offset;
-    data_base_ = static_cast<std::uint32_t>((text_size_ + 3) / 4 * 4);
+    data_base_ = static_cast<std::uint32_t>(
+        (text_size_ + data_alignment_ - 1) / data_alignment_ * data_alignment_);
     for (const auto& item : items_) {
         if (item.kind == ItemKind::Label) {
             const auto label = labels_.find(item.name);
@@ -1607,6 +1617,7 @@ bool Assembler::run(std::string_view source, AssemblyResult& result, std::string
     if (!layout(error)) {
         return false;
     }
+    result.data_alignment = data_alignment_;
     return encode_items(result, error);
 }
 

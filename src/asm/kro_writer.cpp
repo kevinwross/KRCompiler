@@ -35,7 +35,11 @@ bool make_object(const AssemblyResult& assembly, const target::TargetProfile& pr
     data.name = ".data";
     data.type = linker::KroSectionType::Data;
     data.flags = 0x1 | 0x2;
-    data.alignment = 4;
+    // The assembler reports the strictest `.align` in the data section. The
+    // linker aligns the merged `.data` base to the strictest contribution, which
+    // is what makes a global's in-section `.align` padding reach a real aligned
+    // address in the image.
+    data.alignment = assembly.data_alignment;
     data.size = assembly.data.size();
     data.data = assembly.data;
     object.sections.push_back(std::move(data));

@@ -224,6 +224,41 @@ TEST_CASE("kr232 assembly reports an undefined label and a bad directive") {
 
     CHECK(!assemble(".bogus\n", "x.s", program, error));
     CHECK(!assemble(".text\n  frobnicate r2\n", "x.s", program, error));
+    CHECK(!assemble(".data\n  .align 3\n", "x.s", program, error));
+}
+
+TEST_CASE("kr232 .align raises the data section's recorded alignment") {
+    const std::string source =
+        ".data\n"
+        "  .byte 1\n"
+        "  .align 8\n"
+        "wide:\n"
+        "  .word 0\n"
+        "  .word 0\n";
+    AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(assemble(source, "align.s", program, error), error);
+    REQUIRE(program.program.sections.size() == 4);
+    const auto& data = program.program.sections[1];
+    // The section record claims the strictest boundary its contents were padded
+    // to, so the linker aligns the merged `.data` base to it.
+    CHECK(data.alignment == 8);
+    CHECK(data.bytes.size() == 16);
+    bool saw_wide = false;
+    for (const auto& symbol : program.program.symbols) {
+        if (symbol.name == "wide") {
+            saw_wide = true;
+            CHECK(symbol.offset == 8);
+        }
+    }
+    CHECK(saw_wide);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::linker::KroObject object;
+    REQUIRE(krc::asm_kr232::make_object(program.program, profile, object, error));
+    REQUIRE(object.sections.size() == 3);  // the empty .cpp_except is dropped
+    CHECK(object.sections[1].name == ".data");
+    CHECK(object.sections[1].alignment == 8);
 }
 
 TEST_CASE("kr232 assembly emits a debug bridge the linker turns into .kdbg") {

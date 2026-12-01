@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "asm/kr216_encoder.h"
 #include "backend/kr216_backend.h"
 #include "ir/ir.h"
 #include "krc/target/target.h"
@@ -122,6 +123,28 @@ TEST_CASE("kr216 materialises a float constant operand of a conversion") {
     CHECK(backend.frame_bytes(*extended) == 8u);
     CHECK(backend.frame_bytes(*narrowed) == 4u);
     CHECK(backend.frame_bytes(*truncated) == 2u);
+}
+
+TEST_CASE("kr216 emits a global's declared alignment") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto f64 = module.types().float_type(64);
+    const auto i8 = module.types().int_type(8);
+    module.add_global("aligned_double", f64, false, 8);
+    module.add_global("plain_char", i8, false, 1);
+
+    const auto assembly = emit_assembly(module);
+    // The `.align` value is the declaration's alignment, not a fixed word.
+    CHECK(assembly.find("    .align 8\n.global aligned_double") != std::string::npos);
+    CHECK(assembly.find("    .align 1\n.global plain_char") != std::string::npos);
+
+    krc::asmkr216::AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+    // Both globals are zero-initialised, so they land in `.bss`, whose recorded
+    // alignment is the strictest `.align` emitted in it.
+    REQUIRE(program.data_sections.size() == 1);
+    CHECK(program.data_sections[0].name == ".bss");
+    CHECK(program.data_sections[0].alignment == 8);
 }
 
 // Constant-index GEP offsets for the kr216 record layout. A field that follows a

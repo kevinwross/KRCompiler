@@ -2139,6 +2139,15 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
         } else {
             out += zero_initialized ? ".bss\n" : ".data\n";
         }
+        // The IR global carries the declaration's alignment (its natural type
+        // alignment, raised by `alignas`). Emitting it keeps a `double` at an
+        // eight-byte offset and raises the section's own alignment in the
+        // assembler, so the linker places the section base at the same boundary.
+        const auto natural =
+            std::min<std::uint32_t>(type_alignment(global->element_type), 8);
+        const auto alignment =
+            std::max<std::uint32_t>(global->alignment, natural);
+        out += "    .align " + std::to_string(alignment) + "\n";
         if (!global->internal) out += ".global " + global->name + "\n";
         out += global->name + ":\n";
         if (global->internal) {

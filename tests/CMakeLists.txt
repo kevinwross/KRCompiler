@@ -10862,3 +10862,52 @@ if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
                 -DEXPECT_EXIT=42
                 -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 endif()
+
+# A global's address must be its type's alignment: a `double` after a `char`
+# global is the interior case, and the section base counts too, so a fixed
+# `.align 4` plus a four-aligned `.data` base fails even when the padding is
+# right. The fixture tests the address low bits at run time on every target that
+# has a 64-bit float. KR16 is absent because floating point is deferred there.
+add_test(NAME krc_link_global_alignment
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_alignment.c
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_alignment_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    add_test(NAME krc_run_global_alignment
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_alignment_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_global_alignment PROPERTIES
+        DEPENDS krc_link_global_alignment)
+endif()
+if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    add_test(NAME krc_run_global_alignment_kr232
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_alignment.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_alignment_kr232
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
+    add_test(NAME krc_run_global_alignment_kr216
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR216_VM}
+                -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_alignment.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_alignment_kr216
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+endif()

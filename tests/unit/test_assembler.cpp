@@ -165,3 +165,29 @@ handler:
     CHECK(result.data[4] == 0);
     CHECK(result.data[5] == 0);
 }
+
+TEST_CASE("KR32 assembler keeps a four-byte data alignment when nothing asks for more") {
+    const auto result = assemble_or_fail(R"ASM(
+        .data
+value:
+        .word 1
+)ASM");
+    CHECK(result.data_alignment == 4);
+}
+
+TEST_CASE("KR32 assembler reports the strictest data-section alignment") {
+    const auto result = assemble_or_fail(R"ASM(
+        .data
+        .align 4
+first:
+        .word 1
+        .align 8
+second:
+        .word 2, 3
+)ASM");
+    // The eight-byte directive is the strictest one in the data section, and a
+    // later four-byte one does not lower it.
+    CHECK(result.data_alignment == 8);
+    CHECK(result.data.size() == 16);
+}
+

@@ -1533,6 +1533,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
     }
     if (!fp_constants.empty()) {
         out << ".data\n";
+        // Each entry is an eight-byte IEEE double loaded by address; the section
+        // base and the entries must be eight-aligned or `fld` reads one word off.
+        out << "  .align 8\n";
         for (const double value : fp_constants) {
             std::ostringstream label;
             label << fp_label(value);
@@ -1563,6 +1566,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     << debug_type_name(global_type) << " "
                     << type_bytes(global_type) << "\n";
             }
+            // The IR global carries the declaration's alignment (its natural type
+            // alignment, raised by `alignas`). The assembler raises the section's
+            // own alignment to match, so the linker places `.data` on the same
+            // boundary and a `double` global after a `char` is eight-aligned.
+            const auto natural = std::min<std::uint32_t>(type_align(global_type), 8);
+            const auto alignment = std::max<std::uint32_t>(global->alignment, natural);
+            out << "  .align " << alignment << "\n";
             out << global->name << ":\n";
             // A table of addresses is what a vtable is: one relocated word per
             // element, naming the function or object it points at.

@@ -29,6 +29,13 @@ struct AssembledRelocation {
 struct AssemblyResult {
     std::vector<std::uint8_t> text;
     std::vector<std::uint8_t> data;
+    // The strictest alignment the `.data` section holds: the largest `.align`
+    // boundary seen while the data section was current, never less than the
+    // four-byte word. The KRO writer puts it in the section record so the linker
+    // places the merged section at a multiple of it; without that, a global
+    // padded to its own `.align` inside the section can still land at a
+    // misaligned address.
+    std::uint32_t data_alignment = 4;
     // The `.cpp_except` exception-descriptor section (ADR 0026). It is
     // allocated read-only memory in the run image, not debug data.
     std::vector<std::uint8_t> exception;

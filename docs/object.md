@@ -61,6 +61,18 @@ Types: `none=0`, `text=1`, `rodata=2`, `data=3`, `bss=4`, `init_array=5`,
 Flags: alloc `0x1`, write `0x2`, execute `0x4`, TLS `0x8`, merge `0x10`,
 strings `0x20`, discardable `0x40`.
 
+The alignment field is the strictest alignment the section's contents require.
+On KR32, KR216 and KR232 the backend emits every global with an `.align` equal
+to the global's declaration alignment — its natural type alignment, raised by
+`alignas` — and the assembler records the largest data-section `.align` (never
+less than four bytes on KR32) in that section's record.
+The linker aligns each merged output section's base to the strictest alignment
+among the objects that contribute to it, so a global's in-section padding reaches
+an address with the same alignment in the image; the section record is the field
+that makes that possible, and an emitter that writes only the interior padding
+leaves a `double` at an address four past an unaligned section base. KR16's data
+sections are aligned to its two-byte word.
+
 ## Symbol record (40 bytes)
 
 | Offset | Size | Field |

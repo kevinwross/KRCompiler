@@ -129,6 +129,25 @@ TEST_CASE("kr216 .text.* sections keep their own code") {
     CHECK(program.data_sections[1].bytes.size() == 4);
 }
 
+TEST_CASE("kr216 .align raises the section's recorded alignment") {
+    const std::string source =
+        ".data\n"
+        ".byte 1\n"
+        ".align 8\n"
+        "wide:\n"
+        ".space 8\n";
+    AssembledProgram program;
+    std::string error;
+    REQUIRE(assemble_text(source, program, error));
+    REQUIRE(program.data_sections.size() == 1);
+    // The section record claims the strictest boundary its contents were padded
+    // to, which is what the linker aligns the merged section base to.
+    CHECK(program.data_sections[0].alignment == 8);
+    REQUIRE(program.data_sections[0].labels.size() == 1);
+    CHECK(program.data_sections[0].labels[0].second == 8);
+    CHECK(program.data_sections[0].bytes.size() == 16);
+}
+
 TEST_CASE("kr216 Normal class compare, SXTB, absolute CALL and shifts") {
     Encoding out;
     std::string error;
