@@ -2544,6 +2544,38 @@ int main() {
     CHECK(text.find("call.temp") == std::string::npos);
 }
 
+TEST_CASE("A member-initialiser's returned prvalue initialises the member in place") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner(int start) : value(start) {}
+    Inner(const Inner& other) : value(other.value) {}
+};
+Inner make_inner(int start) { return Inner(start); }
+struct Outer {
+    Inner inner;
+    Outer() : inner(make_inner(5)) {}
+};
+int main() {
+    Outer outer;
+    return outer.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // C++17 elides the returned prvalue into the member: the call's result is
+    // written into `inner` and the copy constructor never runs. The lowering
+    // used to probe the call through a temporary and copy-construct from it.
+    CHECK(call_to(*generated.module, "make_inner") != nullptr);
+    CHECK(invoke_to(*generated.module, "Inner_ctor_1_lvalue") == nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("store %Inner %call, %this.member") != std::string::npos);
+    CHECK(text.find("call.temp") == std::string::npos);
+}
+
 TEST_CASE("An out-of-line move assignment is selected for an rvalue") {
     const auto generated = generate_cxx(R"SRC(
 struct S {
@@ -2822,6 +2854,36 @@ int main() {
     CHECK(out.str().find("invoke void %function.ptr()") != std::string::npos);
 }
 
+TEST_CASE("A file-scope copy initialiser runs the copy constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(1) {}
+    S(const S& other) : value(other.value + 100) {}
+};
+S source;
+S copy(source);
+int main() {
+    return copy.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // `S copy(source);` is direct-initialisation from a same-type lvalue: the
+    // copy constructor runs with the source object's address. It used to be
+    // lowered as a default construction because the implicit-initialisation
+    // branch claimed the declaration before the initialiser's arguments were
+    // read.
+    CHECK(invoke_to(*generated.module, "S_ctor_1_lvalue") != nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("S_ctor_0_value(ptr<%S> @copy)") == std::string::npos);
+    CHECK(text.find("S_ctor_1_lvalue(ptr<%S> @copy, ptr<%S> @source)") !=
+          std::string::npos);
+}
+
 TEST_CASE("An indirect call whose target is not statically known is not terminated") {
     const auto generated = generate_cxx(R"SRC(
 struct Error { int code; };
@@ -2829,12 +2891,15 @@ void refuses() noexcept { Error error; error.code = 1; throw error; }
 void accepts() { Error error; error.code = 2; throw error; }
 typedef void (*Hook)();
 Hook pick(Hook first, Hook second, int which) { return which ? first : second; }
+Hook choose() { return accepts; }
+Hook runtime_initialized = choose();
 int main() {
     Hook dynamic = pick(refuses, accepts, 1);
     try { dynamic(); } catch (Error& error) { return error.code; }
     Hook stored = accepts;
     try { stored(); } catch (Error& error) { return error.code; }
     try { ((Hook)accepts)(); } catch (Error& error) { return error.code; }
+    try { runtime_initialized(); } catch (Error& error) { return error.code; }
     return 0;
 }
 )SRC");
@@ -2843,8 +2908,58 @@ int main() {
     CHECK(generated.verifier_error.empty());
     // Neither a dynamic target nor a statically known target that is not
     // declared noexcept may terminate: terminating every indirect call would
-    // override the target's declared `noexcept(false)`.
+    // override the target's declared `noexcept(false)`. A file-scope pointer
+    // whose initialiser is not a constant address is a run-time store and is
+    // dynamic for the same reason.
     CHECK(block_named(*generated.module, "main", "noexcept.pad") == nullptr);
+}
+
+TEST_CASE("A file-scope function pointer with a constant address initialiser is statically known") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuses() noexcept { Error error; error.code = 2; throw error; }
+typedef void (*Hook)();
+Hook handler = refuses;
+Hook direct = &refuses;
+Hook casted = (Hook)refuses;
+int main() {
+    try { handler(); } catch (...) { return 1; }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // A constant function address is link-time data, represented as the
+    // one-element address array a scalar pointer with one constant address
+    // already uses, so each load names `refuses`. The target is implicitly
+    // non-throwing, so the call through `handler` unwinds into the pad that
+    // terminates.
+    for (const auto* name : {"handler", "direct", "casted"}) {
+        const krc::ir::GlobalVariable* global = nullptr;
+        for (const auto& candidate : generated.module->globals()) {
+            if (candidate && candidate->name == name) {
+                global = candidate.get();
+            }
+        }
+        REQUIRE(global != nullptr);
+        CHECK(global->constant);
+        REQUIRE(global->initializer != nullptr);
+        REQUIRE(global->initializer->kind ==
+                krc::ir::ValueKind::ConstantAddressArray);
+        const auto* words = static_cast<const krc::ir::ConstantAddressArray*>(
+            global->initializer);
+        REQUIRE(words->elements.size() == 1);
+        REQUIRE(words->elements.front() != nullptr);
+        CHECK(words->elements.front()->kind == krc::ir::ValueKind::Function);
+        CHECK(words->elements.front()->name == "refuses");
+    }
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("invoke void %handler.load()") != std::string::npos);
 }
 
 TEST_CASE("A direct call to an explicitly noexcept function terminates") {

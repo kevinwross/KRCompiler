@@ -495,8 +495,54 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                 };
                 Expression probed;
                 bool probed_same_record = false;
+                // C++17 also elides a prvalue that a call returns into the
+                // member it initialises: `inner(make_inner())` initialises
+                // `inner` with the object the call returns, so no copy
+                // constructor runs. The call is lowered once and its returned
+                // record is written into the member's storage; the probe below
+                // would instead materialise the record into a temporary and
+                // then copy-construct the member from it.
                 if (record != ir_records_.end() && record->second &&
-                    argument_nodes.size() == 1 && argument_nodes.front()) {
+                    argument_nodes.size() == 1 && argument_nodes.front() &&
+                    argument_nodes.front()->kind ==
+                        frontend::AstKind::CallExpression &&
+                    !is_move_call(*argument_nodes.front())) {
+                    auto call = emit_expression(*argument_nodes.front());
+                    if (!call.value || !call.type ||
+                        call.type->kind == ir::TypeKind::Void ||
+                        call.type->kind == ir::TypeKind::Function) {
+                        continue;
+                    }
+                    if (call.type->kind == ir::TypeKind::Struct) {
+                        const auto returned = ir_records_.find(call.type);
+                        const bool same_record =
+                            returned != ir_records_.end()
+                                ? returned->second != nullptr &&
+                                      returned->second->tag ==
+                                          record->second->tag
+                                : ir::same_type(call.type, address.type);
+                        if (same_record) {
+                            builder_.create_store(call.value, address.value);
+                            continue;
+                        }
+                    }
+                    // The call is not the member's record; keep its one
+                    // evaluation for the conversion paths below by probing it
+                    // through storage, exactly as an lvalue probe would.
+                    if (call.type->kind == ir::TypeKind::Pointer &&
+                        call.type->element) {
+                        // A reference-returning call names its referent.
+                        probed = {call.value, call.type->element};
+                    } else {
+                        auto* storage = builder_.create_alloca(
+                            call.type, 0, "member.call.value");
+                        builder_.create_store(call.value, storage);
+                        probed = {storage, call.type};
+                    }
+                }
+                if (!probed.value && record != ir_records_.end() &&
+                    record->second && argument_nodes.size() == 1 &&
+                    argument_nodes.front()) {
                     const frontend::AstNode* source_node =
                         unwrap_source(*argument_nodes.front());
                     const auto kind = source_node->kind;

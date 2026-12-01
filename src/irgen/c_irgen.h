@@ -56,6 +56,11 @@ private:
     void collect_global(const frontend::AstNode& specifiers,
                         const frontend::AstNode& declarator,
                         const frontend::AstNode* initializer);
+    // The function a constant-address initialiser names: a function identifier,
+    // `&function`, or either wrapped in a cast to the pointer type. Null when the
+    // initialiser is not a compile-time function address.
+    [[nodiscard]] ir::Value* constant_function_address(
+        const frontend::AstNode& expression) const;
     void collect_class_methods(const frontend::AstNode& specifiers);
     void collect_out_of_line_method(const frontend::AstNode& definition);
     void record_defaults(ir::Function* function, const frontend::AstNode& declarator);
@@ -551,6 +556,11 @@ private:
         const frontend::RecordInfo* record = nullptr;
         std::vector<const frontend::AstNode*> arguments;
         bool default_construct = false;
+        // `S copy(source);` is copy-initialisation from an lvalue of the same
+        // record type, so the copy constructor runs instead of a constructor
+        // selected by argument count (which cannot tell a copy initialiser from
+        // a converting constructor).
+        bool copy_construct = false;
     };
     std::vector<GlobalCtorInfo> global_ctors_;
     struct GlobalInitInfo {

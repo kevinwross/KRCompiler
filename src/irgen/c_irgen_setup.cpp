@@ -588,6 +588,43 @@ void CIRGen::generate_global_constructors() {
         if (!info.global || !info.record) {
             continue;
         }
+        if (info.copy_construct && !info.arguments.empty() &&
+            info.arguments.front()) {
+            // Copy-initialisation from a same-type lvalue: the copy
+            // constructor (or the implicit member-wise copy) runs with the
+            // source object's address, never a constructor picked by arity.
+            auto* function = module_->add_function(
+                "__krc_global_ctor_" + std::to_string(constructor_index++),
+                void_function, ir::Linkage::Internal, false);
+            const auto previous_function = current_function_;
+            const auto previous_class = current_class_;
+            auto* previous_block = builder_.insert_block();
+            const auto previous_scopes = std::move(scopes_);
+            scopes_.clear();
+            current_function_ = function;
+            current_class_ = nullptr;
+            begin_synthesized_body(function);
+            auto* entry = function->add_block("entry");
+            builder_.reset_value_names();
+            builder_.set_insert_point(entry);
+            push_scope();
+            auto source = emit_lvalue(*info.arguments.front());
+            if (source.value && source.type) {
+                emit_copy_construct(info.global, source.value,
+                                    info.global->element_type);
+            } else {
+                error(info.arguments.front()->location,
+                      "global copy initializer is not an lvalue");
+            }
+            builder_.create_ret(nullptr);
+            end_synthesized_body();
+            scopes_ = std::move(previous_scopes);
+            current_function_ = previous_function;
+            current_class_ = previous_class;
+            builder_.set_insert_point(previous_block);
+            constructors.push_back(function);
+            continue;
+        }
         auto* constructor =
             select_constructor(info.record->tag, info.arguments.size());
         if (!constructor && info.default_construct) {
@@ -2688,6 +2725,34 @@ void CIRGen::collect_function(const frontend::AstNode& specifiers,
     static_cast<void>(body);
 }
 
+ir::Value* CIRGen::constant_function_address(
+    const frontend::AstNode& expression) const {
+    const frontend::AstNode* node = &expression;
+    // A cast to a function-pointer type and `&function` both name the same
+    // address, so unwrap the wrappers that do not change it.
+    bool unwrapped = true;
+    while (unwrapped && node != nullptr) {
+        unwrapped = false;
+        if (node->kind == frontend::AstKind::CastExpression &&
+            node->children.size() > 1 && node->children[1]) {
+            node = node->children[1].get();
+            unwrapped = true;
+            continue;
+        }
+        if (node->kind == frontend::AstKind::UnaryExpression &&
+            node->text == "&" && !node->children.empty() &&
+            node->children.front()) {
+            node = node->children.front().get();
+            unwrapped = true;
+        }
+    }
+    if (node == nullptr || node->kind != frontend::AstKind::Identifier) {
+        return nullptr;
+    }
+    const auto found = functions_.find(node->text);
+    return found == functions_.end() ? nullptr : found->second;
+}
+
 void CIRGen::collect_global(const frontend::AstNode& specifiers,
                             const frontend::AstNode& declarator,
                             const frontend::AstNode* initializer) {
@@ -2748,6 +2813,47 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
     }
     if (external) {
         return;
+    }
+    // `S copy(source);` at file scope is direct-initialisation from an lvalue of
+    // the same record type, so it runs the copy constructor. Left to the
+    // implicit-initialisation branch below, a class with a default constructor
+    // registered a default construction and ignored the initialiser, so `copy`
+    // came out default-constructed instead of copied. The argument's type is
+    // read from Sema, which analysed the initialiser's argument list; the body is
+    // built later, when the copy constructor is selected.
+    if (type->kind == ir::TypeKind::Struct && frontend_type->record &&
+        initializer &&
+        initializer->kind == frontend::AstKind::ExpressionStatement &&
+        initializer->children.size() == 1 && initializer->children.front() &&
+        !is_move_call(*initializer->children.front())) {
+        // The argument's type comes from Sema when it recorded one, otherwise
+        // from the global this translation unit already declared under that
+        // name. IRGen's global table is the reliable source here: the front end
+        // does not cache every analysed expression's type.
+        const frontend::AstNode* argument = initializer->children.front().get();
+        frontend::TypePtr argument_type =
+            sema_.cached_expression_type(*argument);
+        if (!argument_type &&
+            argument->kind == frontend::AstKind::Identifier) {
+            const auto found = globals_.find(argument->text);
+            if (found != globals_.end()) {
+                const auto frontend = global_frontend_types_.find(found->second);
+                if (frontend != global_frontend_types_.end()) {
+                    argument_type = frontend->second;
+                }
+            }
+        }
+        if (argument_type &&
+            argument_type->kind == frontend::TypeKind::Record &&
+            argument_type->record.get() == frontend_type->record.get()) {
+            GlobalCtorInfo info;
+            info.global = global;
+            info.record = frontend_type->record.get();
+            info.arguments.push_back(argument);
+            info.copy_construct = true;
+            global_ctors_.push_back(std::move(info));
+            return;
+        }
     }
     if (type->kind == ir::TypeKind::Struct && frontend_type->record) {
         bool has_destructor = false;
@@ -2865,6 +2971,22 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             sema_.evaluate_constant_expression(*initializer, value)) {
             global->initializer = module_->constant_int(global->element_type, value);
             break;
+        }
+        // A file-scope pointer initialised with a constant function address is
+        // link-time data, not a run-time store: emit its target as the
+        // one-element address array that already represents a scalar pointer
+        // with one constant address. The store it replaces lived only in the
+        // translation unit that defines `main`, so a function pointer in any
+        // other file stayed null until something ran. Recording the global as
+        // constant also makes a load from it name one function, which is the
+        // callee the noexcept contract is enforced against (ADR 0068).
+        if (ir::is_pointer(global->element_type)) {
+            if (auto* function = constant_function_address(*initializer)) {
+                global->initializer = module_->constant_address_array(
+                    global->element_type, {function});
+                global->constant = true;
+                break;
+            }
         }
         if (ir::is_integer(global->element_type) ||
             ir::is_pointer(global->element_type) ||

@@ -1,12 +1,14 @@
 // A call through a function pointer is enforced only when the compiler can
-// prove the target. This fixture pins the two documented limits (ADR 0068's
-// dated amendment): a genuinely dynamic target is not terminated, because its
-// exception specification is unknown at the call site, and a statically known
+// prove the target. This fixture pins the documented limits (ADR 0068's dated
+// amendments): a genuinely dynamic target is not terminated, because its
+// exception specification is unknown at the call site; a statically known
 // target that is not declared `noexcept` keeps its potentially-throwing
-// contract. Both exceptions must reach the handlers and be caught.
+// contract; and a file-scope pointer whose initializer is not a constant
+// address stays a run-time store, so the load is still dynamic. Every exception
+// must reach its handler and be caught.
 //
-// Returns 42 only if all three calls were caught with the right code; a
-// compiler that terminates a call here exits 134.
+// Returns 42 only if all four calls were caught with the right code; a compiler
+// that terminates a call here exits 134.
 
 struct Error {
     int code;
@@ -31,6 +33,14 @@ typedef void (*Hook)();
 Hook pick(Hook first, Hook second, int which) {
     return which ? first : second;
 }
+
+// A non-constant initialiser is a store in `__krc_init_globals`, not static
+// data, so the global's value is not proved at the call site.
+Hook choose() {
+    return accepts;
+}
+
+Hook runtime_initialized = choose();
 
 int main() {
     int status = 0;
@@ -60,6 +70,16 @@ int main() {
     } catch (Error &error) {
         if (error.code != 2) {
             status = 3;
+        }
+    }
+
+    // A file-scope pointer with a dynamic initializer: the run-time store
+    // leaves the load unproved, so the exception still propagates.
+    try {
+        runtime_initialized();
+    } catch (Error &error) {
+        if (error.code != 2) {
+            status = 4;
         }
     }
 

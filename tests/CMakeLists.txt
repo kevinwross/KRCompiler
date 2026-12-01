@@ -955,6 +955,34 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # A prvalue returned by a call is elided into the member on KR232 too:
+        # one construction, zero copies.
+        add_test(NAME krc_run_member_call_initializer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_call_initializer.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_call_initializer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # A file-scope copy initialiser runs the copy constructor on KR232: one
+        # copy construction, one default construction for the source.
+        add_test(NAME krc_run_global_copy_initializer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_copy_initializer.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_copy_initializer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The ADR 0068 dated amendment's indirect paths, now exercised on KR232
         # too: deleting through the vtable's destructor slot runs the derived
         # destructor, and a no-capture lambda called through its function pointer
@@ -1058,6 +1086,32 @@ if(TARGET krc)
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_function_pointer_noexcept_terminate_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_noexcept_terminate_kr232)
+
+        # A constant file-scope function pointer is a statically known target on
+        # KR232 too: the `noexcept` call through it terminates.
+        add_test(NAME krc_link_function_pointer_global_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_global_terminate.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DLINK_ONLY=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_global_terminate_kr232
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_function_pointer_global_terminate_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR232_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_global_terminate_kr232/kr232_program.kr232
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+        set_tests_properties(krc_run_function_pointer_global_terminate_kr232 PROPERTIES
+            DEPENDS krc_link_function_pointer_global_terminate_kr232)
 
         # The documented not-enforced cases stay propagating on KR232: 42 only
         # if all three exceptions were caught.
@@ -2899,6 +2953,30 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_direct_initializer_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # The same elision for a prvalue a function call returns: one construction
+    # into the member, no copy of the returned record.
+    add_test(NAME krc_link_member_call_initializer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_call_initializer.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_call_initializer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A file-scope `S copy(source);` copy-constructs `copy`: one copy
+    # construction, one default construction for `source`.
+    add_test(NAME krc_link_global_copy_initializer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_copy_initializer.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_copy_initializer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # ADR 0068 dated amendment: a destructor reached through its virtual slot
     # and a copy construction inside a lambda body reached through its function
     # pointer are both non-throwing and terminate.
@@ -2933,6 +3011,17 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_noexcept_terminate_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    # A file-scope function pointer with a constant function-address initialiser
+    # is static data, so its load names the `noexcept` target and terminates.
+    add_test(NAME krc_link_function_pointer_global_terminate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_global_terminate.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_global_terminate_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_function_pointer_not_enforced
         COMMAND ${CMAKE_COMMAND}
@@ -3577,6 +3666,16 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_noexcept_terminate PROPERTIES
             DEPENDS krc_link_function_pointer_noexcept_terminate)
+        # A constant file-scope function pointer is a statically known target:
+        # the `noexcept` call through it terminates.
+        add_test(NAME krc_run_function_pointer_global_terminate
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_global_terminate_linked.kr32
+                    -DEXPECT_EXIT=134
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_function_pointer_global_terminate PROPERTIES
+            DEPENDS krc_link_function_pointer_global_terminate)
         add_test(NAME krc_run_function_pointer_not_enforced
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -3657,6 +3756,28 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_direct_initializer PROPERTIES
             DEPENDS krc_link_member_direct_initializer)
+
+        # A returned prvalue is elided into the member too: one construction,
+        # zero copies, one destruction.
+        add_test(NAME krc_run_member_call_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_call_initializer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_member_call_initializer PROPERTIES
+            DEPENDS krc_link_member_call_initializer)
+
+        # A file-scope copy initialiser: one copy construction, one default
+        # construction for the source object.
+        add_test(NAME krc_run_global_copy_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_copy_initializer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_global_copy_initializer PROPERTIES
+            DEPENDS krc_link_global_copy_initializer)
 
         # ADR 0066 copy detection: 42 only if the caller copy, the nested copy,
         # the untouched source and the once-destroyed callee object all hold.
