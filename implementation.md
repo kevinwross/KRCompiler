@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T01:02:00-08:00 — fresh-LF staged-tree identity (Windows + Linux), family gate and ARM64
+Revision: c1c8c10 (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
+
+windows-msvc-debug    PASS 1229/1229   (jobs 8)
+windows-msvc-release  PASS 1229/1229   (jobs 8)
+linux-gcc-debug       PASS 877/877
+linux-gcc-release     PASS krc_tests 498/498
+linux-clang-debug     PASS 877/877
+linux-sanitize        PASS 877/877
+family gate           PASS 20/20  (krcompiler debug+release 1229, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5)
+ARM64 (BitWhiz)       PASS  (krcompiler 1222/1222; krc_tests 6,409 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: the standalone check-lf-identity.ps1 run without the attribute overlay is performed after this record (it needs this revision pushed and the tree clean); native Linux x64 outside WSL; appended items 31, 32 and 37 remain
+
+This gate covers item 33. A fresh-clone audit (core.autocrlf=false) of the previous revision found five remaining CRLF files under `sysroot/kr232/include` (cons, fb, gfx, input, stdarg), so Windows staged 65 of 70 artifacts identical to WSL and BitWhiz while WSL and BitWhiz already matched 70/70. One minimal `.gitattributes` rule (`sysroot/kr*/include/** text eol=lf`) makes all three hosts stage 70/70 identical files (manifest hash b2cee42b; key artifacts kr32 `bae4af37`, kr16 `64d81a9b`, kr232 `e0ca77a5`/`5999edb5`). `scripts/check-lf-identity.ps1` recreates the audit from fresh clones on Windows, WSL and BitWhiz, refuses a dirty source tree or an in-source workdir, prints its plan under `-WhatIf`, removes its clones on success, and exits non-zero on any difference; the post-fix full run was performed from a clean clone with the fixed attributes. The family gate and BitWhiz runs here were taken through the push script on this revision.
+
+
 2026-12-01T00:14:00-08:00 — parallel ctest at jobs 8 (Windows + Linux), family gate and ARM64
 Revision: 8cd752f (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
 
