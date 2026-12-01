@@ -56,6 +56,11 @@ struct RecordMethod {
     bool is_virtual = false;
     bool is_pure = false;
     bool is_deleted = false;
+    // An explicitly defaulted special member (`= default`). A copy assignment
+    // defaulted on its first declaration is defined as deleted when the class
+    // declares a move constructor, so the flag distinguishes it from a copy
+    // assignment whose definition lives in another translation unit.
+    bool is_defaulted = false;
     bool is_const = false;
     bool is_override = false;
     bool is_final = false;

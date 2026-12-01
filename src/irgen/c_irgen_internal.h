@@ -11,6 +11,7 @@
 #include "irgen/c_irgen.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
@@ -244,6 +245,115 @@ inline std::string mangle_method(std::string_view tag, std::string_view name) {
         return std::string(tag) + "_dtor";
     }
     return std::string(tag) + "_" + std::string(name);
+}
+
+// A stable key for one parameter type, used only to tell same-name member
+// overloads apart in the method tables and in their emitted symbols. It is
+// never part of an object's public interface outside the symbol name itself, so
+// a qualified spelling flattens to assembler-safe characters.
+inline std::string overload_tag_key(std::string_view tag) {
+    std::string key;
+    for (const char character : tag) {
+        const auto uc = static_cast<unsigned char>(character);
+        key += std::isalnum(uc) || character == '_' ? character : '_';
+    }
+    return key;
+}
+
+inline std::string overload_type_key(const frontend::TypePtr& type) {
+    if (!type) {
+        return std::string("?");
+    }
+    std::string key;
+    if (type->is_const) {
+        key += "C";
+    }
+    if (type->is_volatile) {
+        key += "V";
+    }
+    switch (type->kind) {
+    case frontend::TypeKind::Void:
+        key += "v";
+        break;
+    case frontend::TypeKind::Bool:
+        key += "b";
+        break;
+    case frontend::TypeKind::Char:
+        key += type->is_unsigned ? "uc" : "c";
+        break;
+    case frontend::TypeKind::Short:
+        key += type->is_unsigned ? "us" : "s";
+        break;
+    case frontend::TypeKind::Int:
+        key += type->is_unsigned ? "ui" : "i";
+        break;
+    case frontend::TypeKind::Long:
+        key += type->is_unsigned ? "ul" : "l";
+        break;
+    case frontend::TypeKind::LongLong:
+        key += type->is_unsigned ? "ux" : "x";
+        break;
+    case frontend::TypeKind::Float:
+        key += "f";
+        break;
+    case frontend::TypeKind::Double:
+        key += "d";
+        break;
+    case frontend::TypeKind::LongDouble:
+        key += "D";
+        break;
+    case frontend::TypeKind::Pointer:
+        key += type->is_reference ? (type->is_rvalue_reference ? "rr" : "r") : "p";
+        key += overload_type_key(type->element);
+        break;
+    case frontend::TypeKind::Array:
+        key += "a" + std::to_string(type->array_count) + "_";
+        key += overload_type_key(type->element);
+        break;
+    case frontend::TypeKind::Function: {
+        key += "F";
+        key += overload_type_key(type->return_type);
+        key += "(";
+        for (const auto& parameter : type->parameters) {
+            key += overload_type_key(parameter);
+            key += ",";
+        }
+        key += ")";
+        break;
+    }
+    case frontend::TypeKind::Record:
+        key += "R" + (type->record ? overload_tag_key(type->record->tag)
+                                   : std::string("?"));
+        break;
+    case frontend::TypeKind::Enum:
+        key += "E" + (type->enum_info ? overload_tag_key(type->enum_info->tag)
+                                      : std::string("?"));
+        break;
+    }
+    return key;
+}
+
+// The overload identity of a member function's parameter list. Two same-name
+// methods with different keys are distinct overloads.
+inline std::string overload_signature_key(const frontend::TypePtr& function_type) {
+    if (!function_type || function_type->kind != frontend::TypeKind::Function) {
+        return std::string{};
+    }
+    std::vector<std::string> parts;
+    for (const auto& parameter : function_type->parameters) {
+        parts.push_back(overload_type_key(parameter));
+    }
+    if (function_type->variadic) {
+        parts.push_back("...");
+    }
+    std::string key;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        if (index != 0) {
+            key += "_";
+        }
+        key += parts[index];
+    }
+    return key;
 }
 
 }  // namespace

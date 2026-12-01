@@ -64,6 +64,19 @@ public:
         const auto found = call_targets_.find(&call);
         return found == call_targets_.end() ? std::string{} : found->second;
     }
+    // The member overload a call resolved to, by argument count and conversion
+    // ranking. Code generation calls this exact method rather than merely one
+    // with the same name and constness ([over.match]). A call that named a lone
+    // member is not recorded: the ordinary member-expression path selects it.
+    struct MemberCallSelection {
+        TypePtr type;
+        bool is_const = false;
+    };
+    [[nodiscard]] const MemberCallSelection* member_call_selection(
+        const AstNode& call) const {
+        const auto found = member_call_selections_.find(&call);
+        return found == member_call_selections_.end() ? nullptr : &found->second;
+    }
     void break_cycles();
     [[nodiscard]] bool had_error() const { return had_error_; }
 
@@ -266,6 +279,22 @@ private:
 
     TypePtr analyze_expression(const AstNode& expression);
     TypePtr analyze_initializer(const AstNode& initializer, TypePtr target);
+    // Resolves a call whose callee is a member expression when the name denotes
+    // more than one member overload. Returns false for a call the ordinary
+    // member-expression path still owns (a data member, a lone method, or a
+    // receiver the ordinary path diagnoses).
+    bool analyze_member_call(const AstNode& call, const AstNode& member,
+                             TypePtr& result);
+    // The conversion sequence rank from `argument` to `parameter`: 0 is an exact
+    // match and larger ranks are worse. Null when the argument is not implicitly
+    // convertible to the parameter, which makes the candidate not viable.
+    [[nodiscard]] std::optional<int> conversion_rank(TypePtr argument,
+                                                     TypePtr parameter) const;
+    // The best candidate for `argument_types`, or null when none is viable or two
+    // candidates are equally good; `ambiguous` distinguishes the two.
+    [[nodiscard]] const RecordMethod* rank_member_overloads(
+        const std::vector<const RecordMethod*>& candidates, bool receiver_const,
+        const std::vector<TypePtr>& argument_types, bool& ambiguous) const;
     // The type a type-name node resolved to while its template bindings were
     // active. A class-template instance's body is analysed then, and IR
     // generation re-analyses the node later to lower a cast, `new`, `sizeof` or
@@ -336,6 +365,8 @@ private:
     std::vector<const AstNode*> instantiations_;
     // The function a call resolves to when the callee is a template name.
     std::unordered_map<const AstNode*, std::string> call_targets_;
+    // The overload each member call resolved to, keyed by the call node.
+    std::unordered_map<const AstNode*, MemberCallSelection> member_call_selections_;
     // Instantiated names, so a repeated call reuses one definition.
     std::unordered_set<std::string> instantiated_names_;
     // Keeps each instantiated definition alive for the lifetime of Sema.
@@ -431,6 +462,9 @@ private:
     std::vector<PendingGoto> function_gotos_;
     std::uint64_t next_scope_id_ = 1;
     std::string current_function_name_;
+    // Whether the member body being analysed is `const`, so an unqualified call
+    // resolves against a const `this`.
+    bool current_member_is_const_ = false;
     // The class named by an out-of-line member definition (`S::get`), null in a
     // free function. It gives the body class scope and `this`, and lets the
     // access check recognize the defining class.

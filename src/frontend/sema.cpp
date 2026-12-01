@@ -80,6 +80,19 @@ bool same_declared_type(const TypePtr& left, const TypePtr& right) {
     return true;
 }
 
+// The same type with its top-level const and volatile qualifiers removed, for
+// deciding whether one pointer type is related to another by a qualification
+// conversion. The element type keeps its own qualifiers.
+TypePtr without_top_qualifiers(const TypePtr& type) {
+    if (!type || (!type->is_const && !type->is_volatile)) {
+        return type;
+    }
+    auto copy = std::make_shared<Type>(*type);
+    copy->is_const = false;
+    copy->is_volatile = false;
+    return copy;
+}
+
 std::uint64_t round_up(std::uint64_t value, std::uint64_t alignment) {
     if (alignment <= 1) {
         return value;
@@ -125,6 +138,23 @@ bool record_is_abstract(const RecordInfo& record) {
     }
     return !still_pure.empty();
 }
+
+// Whether a member function declarator is `const`. The qualifier is recorded on
+// the FunctionDeclarator itself; a parameter's `const` belongs to that parameter,
+// so the walk stops there instead of recursing into the parameter list.
+bool function_declarator_is_const(const AstNode& declarator) {
+    if (declarator.kind == AstKind::FunctionDeclarator) {
+        return std::find(declarator.labels.begin(), declarator.labels.end(),
+                         "const") != declarator.labels.end();
+    }
+    for (const auto& child : declarator.children) {
+        if (child && function_declarator_is_const(*child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool declarator_has_label(const AstNode& declarator, const std::string& label) {
     if (std::find(declarator.labels.begin(), declarator.labels.end(), label) !=
         declarator.labels.end()) {
@@ -920,7 +950,7 @@ TypePtr Sema::record_type(const AstNode& specifier, bool is_union) {
                 method_entry.type = function_type;
                 method_entry.is_virtual = is_virtual;
                 method_entry.is_const =
-                    declarator_has_label(*member->children[1], "const");
+                    function_declarator_is_const(*member->children[1]);
                 method_entry.is_override =
                     declarator_has_label(*member->children[1], "override");
                 method_entry.is_final =
@@ -1110,9 +1140,12 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
                                            "pure") != member.labels.end();
             const bool is_deleted = std::find(member.labels.begin(), member.labels.end(),
                                               "deleted") != member.labels.end();
+            const bool is_defaulted =
+                std::find(member.labels.begin(), member.labels.end(), "defaulted") !=
+                member.labels.end();
             // `const` is recorded on the declarator by the parser; the plain
-            // `= delete` and pure markers travel on the member node.
-            const bool is_const = declarator_has_label(*child, "const");
+            // `= delete`, `= default` and pure markers travel on the member node.
+            const bool is_const = function_declarator_is_const(*child);
             const bool is_override = declarator_has_label(*child, "override");
             const bool is_final = declarator_has_label(*child, "final");
             if (is_friend) {
@@ -1127,6 +1160,7 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
             entry.is_virtual = is_virtual;
             entry.is_pure = is_pure;
             entry.is_deleted = is_deleted;
+            entry.is_defaulted = is_defaulted;
             entry.is_const = is_const;
             entry.is_override = is_override;
             entry.is_final = is_final;
@@ -3317,6 +3351,11 @@ void Sema::analyze_function_body(const AstNode& definition, RecordInfo* record) 
     if (const auto* function = find_function_declarator(*declarator)) {
         analyze_parameters(*function);
     }
+    // An unqualified member call inside the body resolves against `this`, whose
+    // constness is the member's.
+    const bool saved_member_is_const = current_member_is_const_;
+    current_member_is_const_ =
+        record != nullptr && function_declarator_is_const(*declarator);
     if (record != nullptr) {
         // A member body sees `this` and its class's members unqualified.
         auto* tag = lookup_tag(record->tag);
@@ -3352,6 +3391,7 @@ void Sema::analyze_function_body(const AstNode& definition, RecordInfo* record) 
     }
     pop_scope();
     finish_goto_diagnostics();
+    current_member_is_const_ = saved_member_is_const;
     function_labels_ = std::move(saved_labels);
     function_gotos_ = std::move(saved_gotos);
 }
@@ -3790,6 +3830,354 @@ void Sema::check_dynamic_cast(const AstNode& expression, TypePtr target, TypePtr
     error(expression.location, "dynamic_cast requires a polymorphic source class");
 }
 
+std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter) const {
+    if (!argument || !parameter) {
+        return std::nullopt;
+    }
+    // A reference argument names its referent, and an array or function argument
+    // decays at the call exactly as it does here.
+    auto from = argument;
+    while (from && from->is_reference && from->element) {
+        from = from->element;
+    }
+    if (from && (from->kind == TypeKind::Array || from->kind == TypeKind::Function)) {
+        from = decay(from);
+    }
+    if (!from) {
+        return std::nullopt;
+    }
+    const bool by_reference = parameter->is_reference;
+    auto to = by_reference ? parameter->element : parameter;
+    if (!to || to->kind == TypeKind::Void) {
+        return std::nullopt;
+    }
+    if (to->kind == TypeKind::Pointer) {
+        if (from->kind == TypeKind::Pointer) {
+            const auto& from_element = from->element;
+            const auto& to_element = to->element;
+            if (!from_element || !to_element) {
+                return std::nullopt;
+            }
+            if (same_declared_type(from_element, to_element)) {
+                return 0;
+            }
+            // A qualification conversion only adds const or volatile to the
+            // pointee; removing one is not a valid implicit conversion.
+            if (same_declared_type(without_top_qualifiers(from_element),
+                                   without_top_qualifiers(to_element))) {
+                const bool removes =
+                    (from_element->is_const && !to_element->is_const) ||
+                    (from_element->is_volatile && !to_element->is_volatile);
+                if (removes) {
+                    return std::nullopt;
+                }
+                return 1;
+            }
+            if ((from_element->kind == TypeKind::Void ||
+                 to_element->kind == TypeKind::Void) &&
+                from_element->kind != TypeKind::Function &&
+                to_element->kind != TypeKind::Function) {
+                return 2;
+            }
+            return std::nullopt;
+        }
+        // An integer argument may be a null pointer constant; rank it as a
+        // conversion so an integer parameter remains the better match for it.
+        if (is_integer(*from)) {
+            return 3;
+        }
+        return std::nullopt;
+    }
+    if (to->kind == TypeKind::Record) {
+        if (from->kind == TypeKind::Record) {
+            if (same_declared_type(from, to)) {
+                return 0;
+            }
+            // A converting constructor or conversion operator on the source record
+            // is a user-defined conversion: viable, but worse than any standard
+            // conversion sequence.
+            return 4;
+        }
+        return std::nullopt;
+    }
+    if (to->kind == TypeKind::Enum) {
+        if (from->kind == TypeKind::Enum && same_declared_type(from, to)) {
+            return 0;
+        }
+        return std::nullopt;
+    }
+    if (!is_arithmetic(*to)) {
+        return std::nullopt;
+    }
+    if (from->kind == TypeKind::Record) {
+        // A record converts to a scalar through a matching conversion operator;
+        // that is the user-defined rank and must lose to an exact match.
+        const auto wanted = to->kind == TypeKind::Bool
+                                ? "operator bool"
+                                : is_integer(*to) ? "operator int"
+                                                  : (to->kind == TypeKind::Float
+                                                         ? "operator float"
+                                                         : "operator double");
+        for (const auto* record = from->record.get(); record != nullptr;
+             record = record->base && record->base->record
+                          ? record->base->record.get()
+                          : nullptr) {
+            for (const auto& method : record->methods) {
+                if (method.name == wanted) {
+                    return 4;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+    if (from->kind == TypeKind::Enum) {
+        return is_integer(*to) ? std::optional<int>(2) : std::nullopt;
+    }
+    if (!is_arithmetic(*from)) {
+        return std::nullopt;
+    }
+    if (same_declared_type(from, to)) {
+        return 0;
+    }
+    const auto kind_rank = [](TypeKind kind) {
+        switch (kind) {
+        case TypeKind::Bool:
+            return 0;
+        case TypeKind::Char:
+            return 1;
+        case TypeKind::Short:
+            return 2;
+        case TypeKind::Int:
+            return 3;
+        case TypeKind::Long:
+            return 4;
+        case TypeKind::LongLong:
+            return 5;
+        case TypeKind::Float:
+            return 6;
+        case TypeKind::Double:
+            return 7;
+        case TypeKind::LongDouble:
+            return 8;
+        default:
+            return 9;
+        }
+    };
+    if (to->kind == TypeKind::Bool) {
+        return 2;
+    }
+    // An integral promotion (a rank below int widening to int) and a
+    // floating-point promotion beat a general conversion.
+    if (is_integer(*from) && is_integer(*to) &&
+        kind_rank(from->kind) < kind_rank(TypeKind::Int) &&
+        kind_rank(to->kind) >= kind_rank(TypeKind::Int)) {
+        return 1;
+    }
+    if (from->kind == TypeKind::Float && to->kind == TypeKind::Double) {
+        return 1;
+    }
+    if (is_integer(*from) && is_integer(*to)) {
+        return 2;
+    }
+    const auto is_floating = [](const Type& type) {
+        return type.kind == TypeKind::Float || type.kind == TypeKind::Double ||
+               type.kind == TypeKind::LongDouble;
+    };
+    if (is_floating(*from) && is_floating(*to)) {
+        return 2;
+    }
+    return 3;
+}
+
+const RecordMethod* Sema::rank_member_overloads(
+    const std::vector<const RecordMethod*>& candidates, bool receiver_const,
+    const std::vector<TypePtr>& argument_types, bool& ambiguous) const {
+    ambiguous = false;
+    struct Scored {
+        const RecordMethod* method = nullptr;
+        std::vector<int> ranks;
+    };
+    std::vector<Scored> scored;
+    for (const auto* candidate : candidates) {
+        if (!candidate || !candidate->type ||
+            candidate->type->kind != TypeKind::Function) {
+            continue;
+        }
+        // A const object can only call a const member; a non-const object's
+        // non-const overload wins the qualification comparison below.
+        if (receiver_const && !candidate->is_const) {
+            continue;
+        }
+        const auto& function = *candidate->type;
+        const auto parameter_count = function.parameters.size();
+        const auto required =
+            parameter_count > function.default_argument_count
+                ? parameter_count - function.default_argument_count
+                : 0;
+        if (argument_types.size() < required) {
+            continue;
+        }
+        if (!function.variadic && argument_types.size() > parameter_count) {
+            continue;
+        }
+        Scored entry;
+        entry.method = candidate;
+        // The implicit object parameter is the first comparison: a non-const
+        // object prefers a non-const member.
+        entry.ranks.push_back(!receiver_const && candidate->is_const ? 1 : 0);
+        bool viable = true;
+        for (std::size_t index = 0; index < argument_types.size(); ++index) {
+            if (index >= parameter_count) {
+                // A variadic parameter accepts any extra argument.
+                entry.ranks.push_back(2);
+                continue;
+            }
+            const auto rank =
+                conversion_rank(argument_types[index], function.parameters[index]);
+            if (!rank) {
+                viable = false;
+                break;
+            }
+            entry.ranks.push_back(*rank);
+        }
+        if (viable) {
+            scored.push_back(std::move(entry));
+        }
+    }
+    if (scored.empty()) {
+        return nullptr;
+    }
+    // A candidate wins only if no other candidate is at least as good on every
+    // argument and better on one ([over.match.best]).
+    const auto better = [](const std::vector<int>& left,
+                           const std::vector<int>& right) {
+        bool strictly_better = false;
+        for (std::size_t index = 0;
+             index < left.size() && index < right.size(); ++index) {
+            if (left[index] > right[index]) {
+                return false;
+            }
+            if (left[index] < right[index]) {
+                strictly_better = true;
+            }
+        }
+        return strictly_better;
+    };
+    std::vector<std::size_t> best;
+    for (std::size_t index = 0; index < scored.size(); ++index) {
+        bool dominated = false;
+        for (std::size_t other = 0; other < scored.size(); ++other) {
+            if (other != index && better(scored[other].ranks, scored[index].ranks)) {
+                dominated = true;
+                break;
+            }
+        }
+        if (!dominated) {
+            best.push_back(index);
+        }
+    }
+    if (best.size() > 1) {
+        ambiguous = true;
+    }
+    return scored[best.front()].method;
+}
+
+bool Sema::analyze_member_call(const AstNode& call, const AstNode& member,
+                               TypePtr& result) {
+    if (member.children.empty() || !member.children.front() ||
+        call.children.size() < 2 || !call.children[1]) {
+        return false;
+    }
+    const bool arrow = !member.labels.empty() && member.labels.front() == "->";
+    auto base = analyze_expression(*member.children.front());
+    if (arrow) {
+        base = decay(base);
+        if (base && base->kind == TypeKind::Pointer) {
+            base = base->element;
+        }
+    } else if (base && base->kind == TypeKind::Pointer && base->is_reference) {
+        base = base->element;
+    }
+    if (!base || base->kind != TypeKind::Record || !base->record ||
+        !base->record->complete) {
+        return false;
+    }
+    // A data member of that name hides base methods and belongs to the ordinary
+    // member path. The first class in the chain that declares the name decides
+    // the overload set; a base member of the name is hidden.
+    const RecordInfo* owning = nullptr;
+    for (const auto* level = base->record.get(); level != nullptr;
+         level = level->base && level->base->kind == TypeKind::Record &&
+                         level->base->record
+                     ? level->base->record.get()
+                     : nullptr) {
+        for (const auto& member_entry : level->members) {
+            if (member_entry.name == member.text) {
+                return false;
+            }
+        }
+        const bool has_method =
+            std::any_of(level->methods.begin(), level->methods.end(),
+                        [&](const RecordMethod& method) {
+                            return method.name == member.text && method.type;
+                        });
+        if (has_method) {
+            owning = level;
+            break;
+        }
+    }
+    if (owning == nullptr) {
+        return false;
+    }
+    std::vector<const RecordMethod*> candidates;
+    for (const auto& method : owning->methods) {
+        if (method.name == member.text && method.type) {
+            candidates.push_back(&method);
+        }
+    }
+    // A lone member keeps the ordinary path: its arity diagnostic and const
+    // handling are part of the established behaviour.
+    if (candidates.size() < 2) {
+        return false;
+    }
+    const bool receiver_const = base->is_const;
+    std::vector<TypePtr> argument_types;
+    for (const auto& argument : call.children[1]->children) {
+        argument_types.push_back(argument ? analyze_expression(*argument) : nullptr);
+    }
+    bool ambiguous = false;
+    const RecordMethod* selected = rank_member_overloads(
+        candidates, receiver_const, argument_types, ambiguous);
+    const std::string qualified = owning->tag + "::" + member.text;
+    if (selected == nullptr) {
+        const bool any_const =
+            std::any_of(candidates.begin(), candidates.end(),
+                        [](const RecordMethod* method) { return method->is_const; });
+        if (receiver_const && !any_const) {
+            // The ordinary member path reports the const-object diagnostic.
+            return false;
+        }
+        error(call.location, "no matching member function for call to '" +
+                                 qualified + "'");
+        result = int_type_;
+        return true;
+    }
+    if (ambiguous) {
+        error(call.location, "call to member function '" + qualified +
+                                 "' is ambiguous");
+        result = int_type_;
+        return true;
+    }
+    if (selected->is_deleted) {
+        error(call.location, "use of deleted function '" + qualified + "'");
+    }
+    check_member_access(call.location, *owning, member.text, selected->access);
+    member_call_selections_[&call] =
+        MemberCallSelection{selected->type, selected->is_const};
+    result = selected->type->return_type ? selected->type->return_type : int_type_;
+    return true;
+}
+
 TypePtr Sema::analyze_expression(const AstNode& expression) {
     switch (expression.kind) {
     case AstKind::IntegerLiteral: {
@@ -4157,7 +4545,53 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             return int_type_;
         }
         auto left = analyze_expression(*expression.children[0]);
-        analyze_expression(*expression.children[1]);
+        const auto right = analyze_expression(*expression.children[1]);
+        // A compound assignment on a record is a call to an `operator+=` (or the
+        // matching name). When the class declares more than one overload, the
+        // right operand's type selects one exactly as a member call does.
+        if (expression.text != "=" && left && left->kind == TypeKind::Record &&
+            left->record) {
+            const auto operator_name = "operator" + expression.text;
+            for (const auto* record = left->record.get(); record != nullptr;
+                 record = record->base && record->base->record
+                              ? record->base->record.get()
+                              : nullptr) {
+                std::vector<const RecordMethod*> operator_candidates;
+                for (const auto& method : record->methods) {
+                    if (method.name == operator_name && method.type) {
+                        operator_candidates.push_back(&method);
+                    }
+                }
+                if (operator_candidates.empty()) {
+                    continue;
+                }
+                if (operator_candidates.size() > 1) {
+                    bool ambiguous = false;
+                    const RecordMethod* selected = rank_member_overloads(
+                        operator_candidates, left->is_const, {right}, ambiguous);
+                    const std::string qualified = record->tag + "::" + operator_name;
+                    if (selected == nullptr) {
+                        error(expression.location,
+                              "no matching member function for call to '" +
+                                  qualified + "'");
+                    } else if (ambiguous) {
+                        error(expression.location, "call to member function '" +
+                                                       qualified +
+                                                       "' is ambiguous");
+                    } else {
+                        if (selected->is_deleted) {
+                            error(expression.location,
+                                  "use of deleted function '" + qualified + "'");
+                        }
+                        check_member_access(expression.location, *record,
+                                            operator_name, selected->access);
+                        member_call_selections_[&expression] =
+                            MemberCallSelection{selected->type, selected->is_const};
+                    }
+                }
+                break;
+            }
+        }
         if (left && (left->kind == TypeKind::Array || left->kind == TypeKind::Function ||
                      left->is_const)) {
             error(expression.location, "assignment to a non-modifiable lvalue");
@@ -4225,6 +4659,20 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         TypePtr callee_type;
         const auto* callee = expression.children[0].get();
+        // Filled in by the unqualified member branch below, then resolved after
+        // the arguments are analysed like the qualified form.
+        const RecordInfo* member_owning = nullptr;
+        std::vector<const RecordMethod*> member_candidates;
+        // A call through a member expression with same-name overloads is
+        // resolved by argument count and conversion ranking here; the ordinary
+        // member path keeps the lone-member and data-member cases (Sema has the
+        // result recorded for code generation).
+        if (callee->kind == AstKind::MemberExpression) {
+            TypePtr member_result;
+            if (analyze_member_call(expression, *callee, member_result)) {
+                return member_result;
+            }
+        }
         if (callee->kind == AstKind::Identifier &&
             (callee->text == "std::min" ||
              callee->text == "std::max")) {
@@ -4318,7 +4766,8 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             }
             auto* symbol = lookup_ordinary(callee->text);
             // An unqualified call inside a member body may name a member
-            // function of the defining class or one of its bases.
+            // function of the defining class or one of its bases. The receiver
+            // is `this`, so the enclosing body's constness decides.
             TypePtr member_method;
             if (!symbol && enclosing_record_ != nullptr) {
                 for (const auto* record = enclosing_record_; record != nullptr;
@@ -4327,11 +4776,12 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                                   : nullptr) {
                     for (const auto& method : record->methods) {
                         if (method.name == callee->text && method.type) {
-                            member_method = method.type;
-                            break;
+                            member_candidates.push_back(&method);
                         }
                     }
-                    if (member_method) {
+                    if (!member_candidates.empty()) {
+                        member_owning = record;
+                        member_method = member_candidates.front()->type;
                         break;
                     }
                 }
@@ -4420,6 +4870,28 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         for (const auto& argument : expression.children[1]->children) {
             if (argument) {
                 argument_types.push_back(analyze_expression(*argument));
+            }
+        }
+        // An unqualified call to a name the defining class declares more than
+        // once resolves against `this` by the same ranking the qualified form
+        // uses. A call nothing matches keeps the first declaration's type, which
+        // is the ordinary single-member path's behaviour.
+        if (member_owning != nullptr && member_candidates.size() > 1) {
+            bool member_ambiguous = false;
+            const RecordMethod* selected = rank_member_overloads(
+                member_candidates, current_member_is_const_, argument_types,
+                member_ambiguous);
+            if (selected != nullptr) {
+                if (member_ambiguous) {
+                    error(expression.location, "call to member function '" +
+                                                   member_owning->tag + "::" +
+                                                   callee->text +
+                                                   "' is ambiguous");
+                } else {
+                    callee_type = selected->type;
+                    member_call_selections_[&expression] =
+                        MemberCallSelection{selected->type, selected->is_const};
+                }
             }
         }
         // A template callee with a non-int deduction instantiates its pattern

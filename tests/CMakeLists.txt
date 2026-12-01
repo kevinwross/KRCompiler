@@ -911,6 +911,22 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Same-name member overloads on KR232: argument count and argument type
+        # select the overload, a const receiver reaches the const one, and a
+        # declaration in the class body shares its identity with the out-of-line
+        # definition. 42 only if every call selected what it named.
+        add_test(NAME krc_run_member_overloads_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_overloads.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_overloads_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # An explicit member copy-initialiser copy-constructs the member through
         # the hidden-pointer boundary on KR232; 42 only if every count holds.
         add_test(NAME krc_run_member_copy_initializer_kr232
@@ -2846,6 +2862,19 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_assignment_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # Same-name member overloads: different arities, same-arity pairs selected by
+    # argument type, a const receiver's const overload, an out-of-line definition
+    # and an unqualified call from a member body all resolve to the named one.
+    add_test(NAME krc_link_member_overloads
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_overloads.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_overloads_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # An explicit member copy-initialiser calls the member's copy constructor
     # through the hidden-pointer record boundary.
     add_test(NAME krc_link_member_copy_initializer
@@ -3597,6 +3626,17 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_move_assignment PROPERTIES
             DEPENDS krc_link_move_assignment)
+
+        # Same-name member overloads: 42 only if every call selected the overload
+        # its argument list and receiver constness name.
+        add_test(NAME krc_run_member_overloads
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_overloads_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_member_overloads PROPERTIES
+            DEPENDS krc_link_member_overloads)
 
         # The member copy-initialiser: one copy constructor, both destructors.
         add_test(NAME krc_run_member_copy_initializer
@@ -7669,6 +7709,26 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/implicit_deleted_copy_assignment.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/implicit_deleted_copy_assignment.kro
                 "-DEXPECT=call to implicitly deleted assignment operator 'MoveOnly::operator='"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    # A copy assignment explicitly defaulted on its first declaration is defined
+    # as deleted beside a move constructor ([class.copy.assign]); it must not be
+    # lowered member-wise.
+    add_test(NAME krc_cxx_defaulted_deleted_copy_assignment
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defaulted_deleted_copy_assignment.cpp
+                -DOBJECT=${KRC_TEST_OUTPUT_DIR}/defaulted_deleted_copy_assignment.kro
+                "-DEXPECT=call to implicitly deleted assignment operator 'DefaultedMove::operator='"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    # Two same-arity overloads equally good for the argument are ambiguous, so the
+    # call is rejected rather than silently resolving to the first declaration.
+    add_test(NAME krc_cxx_ambiguous_member_overload
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/ambiguous_member_overload.cpp
+                "-DEXPECT=call to member function 'Pick::choose' is ambiguous"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # A `goto` that enters a scope it does not execute, or a catch handler it

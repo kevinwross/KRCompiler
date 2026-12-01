@@ -88,6 +88,13 @@ private:
     // deleted ([class.copy.assign]).
     [[nodiscard]] bool record_declares_move_constructor(
         const frontend::RecordInfo& record) const;
+    // Whether the record declares a copy assignment operator for this very
+    // record explicitly defaulted (`S& operator=(const S&) = default;`). Beside a
+    // user-declared move constructor it is defined as deleted
+    // ([class.copy.assign]), so the assignment must be diagnosed rather than
+    // lowered member-wise.
+    [[nodiscard]] bool record_declares_defaulted_copy_assignment(
+        const frontend::RecordInfo& record) const;
     void clone_inherited_methods();
     void generate_function(const frontend::AstNode& definition,
                            ir::Function* method_function = nullptr);
@@ -432,6 +439,35 @@ private:
     [[nodiscard]] ir::Function* find_method(const std::string& tag,
                                            const std::string& name,
                                            bool want_const) const;
+    // Whether the record declares `name` at more than one parameter signature,
+    // so the signature is part of the method's identity and of its symbol.
+    [[nodiscard]] bool method_name_has_distinct_signatures(
+        const frontend::RecordInfo& record, std::string_view name) const;
+    // Whether the record declares `name` more than once, so a constness suffix
+    // is part of the method key (the const-overload pair).
+    [[nodiscard]] bool method_name_is_declared_twice(
+        const frontend::RecordInfo& record, std::string_view name) const;
+    // The method table key and emitted symbol for one member function. A name
+    // with one signature keeps its historical key and symbol; a true overload
+    // set gains the signature so each overload is distinct.
+    [[nodiscard]] std::string method_registration_key(
+        const frontend::RecordInfo& record, std::string_view name, bool is_const,
+        const frontend::TypePtr& function_type) const;
+    [[nodiscard]] std::string method_registration_symbol(
+        const frontend::RecordInfo& record, std::string_view name, bool is_const,
+        const frontend::TypePtr& function_type) const;
+    // Records a method in the overload table so a member call the front end
+    // resolved can find the exact function.
+    void register_method_overload(const frontend::RecordInfo& record,
+                                  std::string_view name, bool is_const,
+                                  const frontend::TypePtr& function_type,
+                                  ir::Function* function);
+    // The function the front end selected for a member call, by name, constness
+    // and parameter signature. Null when the call did not go through overload
+    // selection or the registration does not exist.
+    [[nodiscard]] ir::Function* find_method_overload(
+        const std::string& tag, const std::string& name, bool is_const,
+        const frontend::TypePtr& function_type) const;
     [[nodiscard]] Expression emit_member(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_member_lvalue(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_implicit_member(std::string_view name);
@@ -571,6 +607,11 @@ private:
     std::vector<const frontend::RecordInfo*> record_order_;
     std::unordered_map<std::string, std::unordered_map<std::string, ir::Function*>>
         class_methods_;
+    // The same methods keyed by overload identity (name, constness, parameter
+    // signature), so a member call resolves to the exact overload the front end
+    // selected.
+    std::unordered_map<std::string, std::unordered_map<std::string, ir::Function*>>
+        class_method_signatures_;
     std::unordered_map<const ir::Function*, const frontend::RecordInfo*> function_classes_;
     std::unordered_set<const ir::Function*> static_methods_;
     std::vector<std::pair<ir::Function*, const frontend::AstNode*>> method_bodies_;

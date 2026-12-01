@@ -2589,6 +2589,136 @@ int main() {
     CHECK(generated.had_errors);
 }
 
+TEST_CASE("A defaulted copy assignment is deleted beside a move constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct DefaultedMove {
+    int value;
+    DefaultedMove() : value(0) {}
+    DefaultedMove(DefaultedMove&& other) : value(other.value) {}
+    DefaultedMove& operator=(const DefaultedMove& other) = default;
+};
+int main() {
+    DefaultedMove first;
+    DefaultedMove second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // A copy assignment defaulted on its first declaration is defined as deleted
+    // when the class declares a move constructor ([class.copy.assign]), so it is
+    // diagnosed instead of being lowered member-wise.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A member call selects a same-name overload by argument type") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int f(int value) { return 3; }
+    int f(const char* text) { return 7; }
+};
+int main() {
+    S s;
+    return s.f("x");
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Both overloads are emitted under their own symbols, and the call reaches
+    // the one whose parameter is the argument's type.
+    CHECK(call_to(*generated.module, "S_f__pCc") != nullptr);
+    CHECK(call_to(*generated.module, "S_f__i") == nullptr);
+}
+
+TEST_CASE("A member call selects a same-name overload by argument count") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int f(int value) { return 3; }
+    int f(int first, int second) { return first + second; }
+};
+int main() {
+    S s;
+    return s.f(20, 22);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    CHECK(call_to(*generated.module, "S_f__i_i") != nullptr);
+    CHECK(call_to(*generated.module, "S_f__i") == nullptr);
+}
+
+TEST_CASE("A member call with two equally good overloads is ambiguous") {
+    const auto generated = generate_cxx(R"SRC(
+struct Pick {
+    int choose(long value) { return 1; }
+    int choose(unsigned value) { return 2; }
+};
+int main() {
+    Pick pick;
+    return pick.choose(0);
+}
+)SRC");
+    // [over.match.best]: neither conversion sequence is better, so the call is
+    // ill-formed rather than silently selecting the first declaration.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("The shipped <string> header's overloaded members are reachable") {
+    // The header declares three append forms and two operator+= forms with one
+    // name each. Member overload resolution makes every one of them callable, and
+    // an unqualified call inside operator+= reaches the right append.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <string>
+int use() {
+    std::string a("ab");
+    std::string b("cd");
+    a.append(b);
+    a.append("ef", 2);
+    a += b;
+    return static_cast<int>(a.size());
+}
+)SRC",
+                                                     krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The two operator+= bodies call different append overloads; the names are
+    // the signature-qualified symbols of the header's append family.
+    std::vector<std::string> appends;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() ||
+                    !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* callee =
+                    dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                if (callee == nullptr ||
+                    !callee->name.starts_with("string_append__")) {
+                    continue;
+                }
+                if (std::find(appends.begin(), appends.end(), callee->name) ==
+                    appends.end()) {
+                    appends.push_back(callee->name);
+                }
+            }
+        }
+    }
+    CHECK(appends.size() >= 2);
+}
+
 TEST_CASE("An array member's implicit assignment calls each element's assignment") {
     const auto generated = generate_cxx(R"SRC(
 struct Element {

@@ -11,9 +11,7 @@
 // allocator is always malloc, `iterator`/`const_iterator` typedefs are absent
 // (the front end does not resolve a class-template typedef as a member's return
 // type), and `at`, `resize`, `emplace_back`, and the fill and range forms of
-// `insert` are not provided. A member function is selected by name and
-// constness only, so two members of one name that differ in argument count
-// cannot be declared; `erase` therefore carries its range form as a defaulted
+// `insert` are not provided. `erase` carries its range form as a defaulted
 // second parameter, whose call syntax is the standard one.
 
 #include <stddef.h>
@@ -167,9 +165,9 @@ public:
     // when `last` is given, shifting the surviving elements left over the hole
     // and destroying each removed element exactly once. Returns the position of
     // the element that followed the erased ones, which is `end()` once the last
-    // element is removed. An empty range is a no-op. The range form is a
-    // defaulted parameter rather than an overload for the reason the file
-    // comment gives; `last` is never a valid iterator when omitted.
+    // element is removed. An empty range is a no-op. The range form is one
+    // declaration with a defaulted second parameter; `last` is never a valid
+    // iterator when omitted.
     T* erase(T* position, T* last = 0) {
         if (size_ == 0) {
             return data_;

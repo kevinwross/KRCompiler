@@ -1321,37 +1321,53 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
         expression.text != "=") {
         const auto record = ir_records_.find(address.type);
         if (record != ir_records_.end()) {
-            const auto methods = class_methods_.find(record->second->tag);
-            if (methods != class_methods_.end()) {
-                const auto method =
-                    methods->second.find("operator" + expression.text);
-                if (method != methods->second.end()) {
-                    // A compound assignment operator that takes the right
-                    // operand by value gets a caller-built parameter object; a
-                    // reference parameter keeps the operand's address.
-                    const auto declared_argument =
-                        frontend_parameter_type(method->second, 0);
-                    auto source =
-                        declared_argument && !declared_argument->is_reference
-                            ? emit_by_value_argument(
-                                  *expression.children[1], declared_argument,
-                                  method->second->type->parameters.size() > 1
-                                      ? method->second->type->parameters[1]
-                                      : nullptr)
-                            : emit_lvalue(*expression.children[1]);
-                    if (!source.value) {
-                        return {};
+            // A compound assignment operator the front end resolved to a
+            // specific overload is called exactly; a lone one keeps the
+            // historical name lookup.
+            ir::Function* compound = nullptr;
+            const auto compound_name = "operator" + expression.text;
+            if (const auto* selection =
+                    sema_.member_call_selection(expression)) {
+                compound = find_method_overload(record->second->tag,
+                                                compound_name,
+                                                selection->is_const,
+                                                selection->type);
+            }
+            if (!compound) {
+                const auto methods = class_methods_.find(record->second->tag);
+                if (methods != class_methods_.end()) {
+                    const auto method = methods->second.find(compound_name);
+                    if (method != methods->second.end()) {
+                        compound = method->second;
                     }
-                    auto* self = address.value;
-                    if (self->type != method->second->type->parameters[0]) {
-                        self = builder_.create(
-                            ir::Opcode::BitCast, method->second->type->parameters[0],
-                            {self}, "assign.this");
-                    }
-                    create_call_instruction(method->second, {self, source.value}, nullptr,
-                                         "assign.compound");
-                    return {nullptr, module_->types().void_type()};
                 }
+            }
+            if (compound) {
+                // A compound assignment operator that takes the right operand
+                // by value gets a caller-built parameter object; a reference
+                // parameter keeps the operand's address.
+                const auto declared_argument =
+                    frontend_parameter_type(compound, 0);
+                auto source =
+                    declared_argument && !declared_argument->is_reference
+                        ? emit_by_value_argument(
+                              *expression.children[1], declared_argument,
+                              compound->type->parameters.size() > 1
+                                  ? compound->type->parameters[1]
+                                  : nullptr)
+                        : emit_lvalue(*expression.children[1]);
+                if (!source.value) {
+                    return {};
+                }
+                auto* self = address.value;
+                if (self->type != compound->type->parameters[0]) {
+                    self = builder_.create(
+                        ir::Opcode::BitCast, compound->type->parameters[0],
+                        {self}, "assign.this");
+                }
+                create_call_instruction(compound, {self, source.value}, nullptr,
+                                     "assign.compound");
+                return {nullptr, module_->types().void_type()};
             }
         }
     }
@@ -2111,90 +2127,105 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         }
     }
     if (expression.children[0]->kind == frontend::AstKind::Identifier && current_class_) {
-        const auto methods = class_methods_.find(current_class_->tag);
-        if (methods != class_methods_.end()) {
-            const auto method = methods->second.find(expression.children[0]->text);
-            if (method != methods->second.end()) {
-                auto* self = lookup_local("this");
-                if (self) {
-                    auto* self_value =
-                        builder_.create_load(self->type, self->address, false, 0,
-                                             "this.call");
-                    if (self_value->type != method->second->type->parameters[0]) {
-                        self_value = builder_.create(
-                            ir::Opcode::BitCast,
-                            method->second->type->parameters[0], {self_value},
-                            "this.cast");
-                    }
-                    std::vector<ir::Value*> arguments{self_value};
-                    const auto& argument_nodes = expression.children[1]->children;
-                    for (std::size_t index = 0; index < argument_nodes.size(); ++index) {
-                        if (!argument_nodes[index]) {
-                            continue;
-                        }
-                        const auto parameter_index = index + 1;
-                        const ir::TypePtr parameter_type =
-                            parameter_index <
-                                    method->second->type->parameters.size()
-                                ? method->second->type->parameters[parameter_index]
-                                : nullptr;
-                        auto argument = emit_by_value_argument(
-                            *argument_nodes[index],
-                            frontend_parameter_type(method->second, index),
-                            parameter_type);
-                        if (!argument.value) {
-                            return {};
-                        }
-                        if (parameter_type) {
-                            argument.value = promote(
-                                argument.value, argument.type,
-                                method->second->type->parameters[parameter_index]);
-                        }
-                        arguments.push_back(argument.value);
-                    }
-                    ir::Value* callee = method->second;
-                    if (!in_destructor_ && !in_constructor_ && current_class_ &&
-                        current_class_->polymorphic &&
-                        method_is_virtual(*current_class_,
-                                          expression.children[0]->text)) {
-                        const int slot = virtual_slot(
-                            *current_class_, expression.children[0]->text);
-                        if (slot >= 0 && self_value->type &&
-                            self_value->type->element) {
-                            const auto byte_type = module_->types().int_type(8);
-                            auto* zero = module_->constant_int(int_type(), 0);
-                            auto* vptr_slot = builder_.create_gep(
-                                self_value->type->element, self_value, {zero, zero},
-                                false, "this.vptr");
-                            vptr_slot->type = module_->types().pointer_type(
-                                module_->types().pointer_type(byte_type));
-                            auto* table = builder_.create_load(
-                                module_->types().pointer_type(byte_type),
-                                vptr_slot, false, 0, "this.vtable");
-                            auto* function_slot = builder_.create_gep(
-                                byte_type, table,
-                                {module_->constant_int(
-                                    size_type(),
-                                    static_cast<std::int64_t>(slot) * static_cast<std::int64_t>(target::get_target(module_->target()).pointer_bits / 8))},
-                                false, "this.slot");
-                            function_slot->type =
-                                module_->types().pointer_type(
-                                    module_->types().pointer_type(byte_type));
-                            auto* function = builder_.create_load(
-                                module_->types().pointer_type(byte_type),
-                                function_slot, false, 0, "this.vfn");
-                            callee = builder_.create(
-                                ir::Opcode::BitCast,
-                                module_->types().pointer_type(method->second->type),
-                                {function}, "this.vfn.ptr");
-                        }
-                    }
-                    auto* call = create_call_instruction(
-                        callee, std::move(arguments),
-                        method->second->type->return_type, "this.method");
-                    return reference_result(call, method->second,
-                                            method->second->type->return_type);
+        // An unqualified call inside a member body: the front end may have
+        // selected one overload of the name, which is called exactly; otherwise
+        // the historical name lookup finds the lone method.
+        ir::Function* method_function = nullptr;
+        if (const auto* selection = sema_.member_call_selection(expression)) {
+            method_function = find_method_overload(
+                current_class_->tag, expression.children[0]->text,
+                selection->is_const, selection->type);
+        }
+        if (!method_function) {
+            const auto methods = class_methods_.find(current_class_->tag);
+            if (methods != class_methods_.end()) {
+                const auto method =
+                    methods->second.find(expression.children[0]->text);
+                if (method != methods->second.end()) {
+                    method_function = method->second;
                 }
+            }
+        }
+        if (method_function) {
+            auto* self = lookup_local("this");
+            if (self) {
+                auto* self_value =
+                    builder_.create_load(self->type, self->address, false, 0,
+                                         "this.call");
+                if (self_value->type != method_function->type->parameters[0]) {
+                    self_value = builder_.create(
+                        ir::Opcode::BitCast,
+                        method_function->type->parameters[0], {self_value},
+                        "this.cast");
+                }
+                std::vector<ir::Value*> arguments{self_value};
+                const auto& argument_nodes = expression.children[1]->children;
+                for (std::size_t index = 0; index < argument_nodes.size(); ++index) {
+                    if (!argument_nodes[index]) {
+                        continue;
+                    }
+                    const auto parameter_index = index + 1;
+                    const ir::TypePtr parameter_type =
+                        parameter_index <
+                                method_function->type->parameters.size()
+                            ? method_function->type->parameters[parameter_index]
+                            : nullptr;
+                    auto argument = emit_by_value_argument(
+                        *argument_nodes[index],
+                        frontend_parameter_type(method_function, index),
+                        parameter_type);
+                    if (!argument.value) {
+                        return {};
+                    }
+                    if (parameter_type) {
+                        argument.value = promote(
+                            argument.value, argument.type,
+                            method_function->type->parameters[parameter_index]);
+                    }
+                    arguments.push_back(argument.value);
+                }
+                ir::Value* callee = method_function;
+                if (!in_destructor_ && !in_constructor_ && current_class_ &&
+                    current_class_->polymorphic &&
+                    method_is_virtual(*current_class_,
+                                      expression.children[0]->text)) {
+                    const int slot = virtual_slot(
+                        *current_class_, expression.children[0]->text);
+                    if (slot >= 0 && self_value->type &&
+                        self_value->type->element) {
+                        const auto byte_type = module_->types().int_type(8);
+                        auto* zero = module_->constant_int(int_type(), 0);
+                        auto* vptr_slot = builder_.create_gep(
+                            self_value->type->element, self_value, {zero, zero},
+                            false, "this.vptr");
+                        vptr_slot->type = module_->types().pointer_type(
+                            module_->types().pointer_type(byte_type));
+                        auto* table = builder_.create_load(
+                            module_->types().pointer_type(byte_type),
+                            vptr_slot, false, 0, "this.vtable");
+                        auto* function_slot = builder_.create_gep(
+                            byte_type, table,
+                            {module_->constant_int(
+                                size_type(),
+                                static_cast<std::int64_t>(slot) * static_cast<std::int64_t>(target::get_target(module_->target()).pointer_bits / 8))},
+                            false, "this.slot");
+                        function_slot->type =
+                            module_->types().pointer_type(
+                                module_->types().pointer_type(byte_type));
+                        auto* function = builder_.create_load(
+                            module_->types().pointer_type(byte_type),
+                            function_slot, false, 0, "this.vfn");
+                        callee = builder_.create(
+                            ir::Opcode::BitCast,
+                            module_->types().pointer_type(method_function->type),
+                            {function}, "this.vfn.ptr");
+                    }
+                }
+                auto* call = create_call_instruction(
+                    callee, std::move(arguments),
+                    method_function->type->return_type, "this.method");
+                return reference_result(call, method_function,
+                                        method_function->type->return_type);
             }
         }
     }
@@ -2265,8 +2296,19 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                              local->frontend_type->element->is_const);
                     }
                 }
-                method_function = find_method(source_record->second->tag,
-                                             member.text, base_is_const);
+                // A call the front end resolved to a specific overload uses that
+                // exact function; otherwise the historical name/constness lookup
+                // still owns a lone method and the data-member fallbacks.
+                if (const auto* selection =
+                        sema_.member_call_selection(expression)) {
+                    method_function = find_method_overload(
+                        source_record->second->tag, member.text,
+                        selection->is_const, selection->type);
+                }
+                if (!method_function) {
+                    method_function = find_method(source_record->second->tag,
+                                                  member.text, base_is_const);
+                }
                 if (!method_function) {
                     const auto direct =
                         functions_.find(source_record->second->tag + "_" + member.text);
@@ -3294,6 +3336,24 @@ ir::Function* CIRGen::find_method(const std::string& tag,
     }
     const auto only = table.find(const_key);
     return only != table.end() ? only->second : nullptr;
+}
+
+ir::Function* CIRGen::find_method_overload(
+    const std::string& tag, const std::string& name, bool is_const,
+    const frontend::TypePtr& function_type) const {
+    if (!function_type ||
+        function_type->kind != frontend::TypeKind::Function) {
+        return nullptr;
+    }
+    const auto methods = class_method_signatures_.find(tag);
+    if (methods == class_method_signatures_.end()) {
+        return nullptr;
+    }
+    auto key = method_key_of(name, is_const);
+    key += "#";
+    key += overload_signature_key(function_type);
+    const auto found = methods->second.find(key);
+    return found == methods->second.end() ? nullptr : found->second;
 }
 
 CIRGen::Expression CIRGen::emit_member(const frontend::AstNode& expression) {    auto address = emit_member_lvalue(expression);

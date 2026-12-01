@@ -1456,6 +1456,20 @@ void CIRGen::emit_copy_assign(ir::Value* destination, ir::Value* source,
             // diagnosed; a declaration IRGen never collected (a class defined
             // inside a function is not collected here) falls back to the
             // implicit member-wise assignment instead of being called deleted.
+            //
+            // A copy assignment explicitly defaulted on its first declaration is
+            // defined as deleted when the class declares a move constructor
+            // ([class.copy.assign]); it must not be stepped over for the
+            // member-wise lowering. An rvalue selects a declared move assignment
+            // first, so the rule only decides an rvalue that has no move
+            // assignment to select.
+            if (record_declares_move_constructor(*record) &&
+                record_declares_defaulted_copy_assignment(*record) &&
+                (reference_mode != 2 || !move_declared)) {
+                error(location, "call to implicitly deleted assignment operator '" +
+                                    record->tag + "::operator='");
+                return;
+            }
             const bool copy_deleted = assignment_is_deleted(*record, 1);
             const bool move_deleted = assignment_is_deleted(*record, 2);
             const bool by_value_deleted = assignment_is_deleted(*record, 0);

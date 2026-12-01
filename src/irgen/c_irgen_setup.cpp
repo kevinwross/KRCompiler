@@ -1710,6 +1710,13 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
     const auto parameter_count = frontend_type->parameters.size();
     const bool is_incdec = method_name == "operator++" ||
                            method_name == "operator--";
+    // Only a const-overload pair splits by constness, and only a true overload
+    // set adds the parameter signature; both must match the class-body
+    // declaration's key so an out-of-line definition reuses it.
+    const bool method_is_const =
+        !is_constructor && !is_assignment && !is_incdec &&
+        method_name_is_declared_twice(*record_type->record, method_name) &&
+        declarator_is_const(*definition.children[1]);
     const std::string assignment_kind = reference_kind_of(
         frontend_type->parameters.empty() ? nullptr
                                           : frontend_type->parameters.front());
@@ -1720,7 +1727,9 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
                   ? method_name + "#" + assignment_kind
                   : is_incdec
                         ? method_name + "#" + std::to_string(parameter_count)
-                        : method_name;
+                        : method_registration_key(*record_type->record,
+                                                  method_name, method_is_const,
+                                                  frontend_type);
     auto& method_map = class_methods_[record_name];
     const auto existing = method_map.find(method_key);
     const bool reused_declaration =
@@ -1739,7 +1748,12 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
                 ? record_name + "_ctor_" + std::to_string(parameter_count) + "_value"
                 : is_assignment
                       ? record_name + "_op_eq_" + assignment_kind
-                      : mangle_method(record_name, method_name);
+                      : is_incdec
+                            ? record_name + "_op_inc_" +
+                                  std::to_string(parameter_count)
+                            : method_registration_symbol(
+                                  *record_type->record, method_name,
+                                  method_is_const, frontend_type);
         function = module_->add_function(mangled, ir_type, ir::Linkage::Weak, false);
         function->debug_name =
             is_constructor ? record_name + "::" + class_name
@@ -1764,6 +1778,10 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
             }
         }
         method_map[method_key] = function;
+    }
+    if (!is_constructor && !is_assignment && !is_incdec) {
+        register_method_overload(*record_type->record, method_name,
+                                 method_is_const, frontend_type, function);
     }
     if (has_label(*definition.children[0], "static")) {
         static_methods_.insert(function);
@@ -1793,6 +1811,72 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
     note_exception_specification(function, method_name, record_type->record.get(),
                                  frontend_type, definition.children[1].get());
     method_bodies_.push_back({function, &definition});
+}
+
+bool CIRGen::method_name_has_distinct_signatures(
+    const frontend::RecordInfo& record, std::string_view name) const {
+    std::unordered_set<std::string> signatures;
+    for (const auto& method : record.methods) {
+        if (method.name != name || !method.type ||
+            method.type->kind != frontend::TypeKind::Function) {
+            continue;
+        }
+        signatures.insert(overload_signature_key(method.type));
+        if (signatures.size() > 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CIRGen::method_name_is_declared_twice(
+    const frontend::RecordInfo& record, std::string_view name) const {
+    std::size_t count = 0;
+    for (const auto& method : record.methods) {
+        if (method.name == name && method.type) {
+            ++count;
+            if (count > 1) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::string CIRGen::method_registration_key(
+    const frontend::RecordInfo& record, std::string_view name, bool is_const,
+    const frontend::TypePtr& function_type) const {
+    auto key = method_key_of(name, is_const);
+    if (method_name_has_distinct_signatures(record, name)) {
+        key += "#";
+        key += overload_signature_key(function_type);
+    }
+    return key;
+}
+
+std::string CIRGen::method_registration_symbol(
+    const frontend::RecordInfo& record, std::string_view name, bool is_const,
+    const frontend::TypePtr& function_type) const {
+    auto symbol = method_symbol(record.tag, name, is_const);
+    if (method_name_has_distinct_signatures(record, name)) {
+        symbol += "__";
+        symbol += overload_signature_key(function_type);
+    }
+    return symbol;
+}
+
+void CIRGen::register_method_overload(const frontend::RecordInfo& record,
+                                      std::string_view name, bool is_const,
+                                      const frontend::TypePtr& function_type,
+                                      ir::Function* function) {
+    if (!function || !function_type ||
+        function_type->kind != frontend::TypeKind::Function) {
+        return;
+    }
+    auto key = method_key_of(name, is_const);
+    key += "#";
+    key += overload_signature_key(function_type);
+    class_method_signatures_[record.tag][key] = function;
 }
 
 void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
@@ -1865,13 +1949,28 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                             !declared_type->parameters.empty()
                         ? declared_type->parameters.front()
                         : nullptr);
+                // A const-overload pair makes constness part of the key; a true
+                // overload set adds the parameter signature as well.
+                const bool declared_is_const =
+                    declarator_is_const(*member->children[1]);
+                const bool key_is_const =
+                    !is_constructor && declared_name != "operator=" &&
+                    method_name_is_declared_twice(*record, declared_name) &&
+                    declared_is_const;
                 const std::string declared_key =
                     is_constructor
                         ? declared_name + "#" +
                               std::to_string(declared_parameters) + "#value"
                         : declared_name == "operator="
                               ? declared_name + "#" + declared_assignment_kind
-                              : declared_name;
+                              : method_registration_key(*record, declared_name,
+                                                        key_is_const, declared_type);
+                const bool already_registered =
+                    (is_constructor || declared_name == "operator=")
+                        ? methods.find(declared_key) != methods.end()
+                        : class_method_signatures_[record->tag].contains(
+                              method_key_of(declared_name, key_is_const) + "#" +
+                              overload_signature_key(declared_type));
                 const bool defaulted_or_deleted =
                     std::find(member->labels.begin(), member->labels.end(),
                               "defaulted") != member->labels.end() ||
@@ -1881,7 +1980,7 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                     !is_pure &&
                     !((is_constructor || declared_name == "operator=") &&
                       defaulted_or_deleted) &&
-                    methods.find(declared_key) == methods.end()) {
+                    !already_registered) {
                     if (declared_type && declared_type->kind == frontend::TypeKind::Function) {
                         std::vector<ir::TypePtr> parameters;
                         parameters.push_back(module_->types().pointer_type(class_type));
@@ -1899,7 +1998,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                                 : declared_name == "operator="
                                       ? record->tag + "_op_eq_" +
                                             declared_assignment_kind
-                                      : mangle_method(record->tag, declared_name);
+                                      : method_registration_symbol(
+                                            *record, declared_name, key_is_const,
+                                            declared_type);
                         auto* declaration = module_->add_function(
                             mangled, ir_type, ir::Linkage::External, true);
                         declaration->debug_name = record->tag + "::" + declared_name;
@@ -1930,6 +2031,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                             }
                         }
                         class_methods_[record->tag][declared_key] = declaration;
+                        register_method_overload(*record, declared_name,
+                                                 key_is_const, declared_type,
+                                                 declaration);
                         if (is_constructor) {
                             class_constructors_[record->tag].push_back(declaration);
                         } else if (declared_name == "operator=") {
@@ -1966,11 +2070,6 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
             const bool pair_split = overloaded_names.contains(method_name);
             const bool method_is_const =
                 pair_split && declarator_is_const(*member->children[1]);
-            if (method_name.empty() ||
-                (!is_constructor && !is_assignment && !is_incdec &&
-                 methods.contains(method_key_of(method_name, method_is_const)))) {
-                continue;
-            }
             // The record's method type was resolved when the class was
             // analysed, which is the only time a template instance's bindings
             // are active; re-deriving it here would resolve T to the
@@ -2063,6 +2162,17 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                     frontend_type = adjusted;
                 }
             }
+            // A lone method keeps the plain key it has always had; a true
+            // overload set is keyed by its parameter signature, so every
+            // overload is its own function and symbol.
+            if (method_name.empty()) {
+                continue;
+            }
+            if (!is_constructor && !is_assignment && !is_incdec &&
+                methods.contains(method_registration_key(
+                    *record, method_name, method_is_const, frontend_type))) {
+                continue;
+            }
             const auto parameter_count = frontend_type->parameters.size();
             const auto first_parameter =
                 frontend_type->parameters.empty() ? nullptr
@@ -2092,8 +2202,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                           : is_incdec
                                 ? record->tag + "_op_inc_" +
                                       std::to_string(parameter_count)
-                                : method_symbol(child->text, method_name,
-                                                 method_is_const);
+                                : method_registration_symbol(*record, method_name,
+                                                             method_is_const,
+                                                             frontend_type);
             auto* function =
                 module_->add_function(mangled, ir_type, ir::Linkage::Weak, false);
             function->debug_name =
@@ -2130,8 +2241,12 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                           : is_incdec
                                 ? method_name + "#" +
                                       std::to_string(parameter_count)
-                                : method_key_of(method_name, method_is_const);
+                                : method_registration_key(*record, method_name,
+                                                          method_is_const,
+                                                          frontend_type);
             methods.emplace(method_key, function);
+            register_method_overload(*record, method_name, method_is_const,
+                                     frontend_type, function);
             if (is_constructor) {
                 class_constructors_[record->tag].push_back(function);
             } else if (is_assignment) {
@@ -2460,6 +2575,30 @@ bool CIRGen::record_declares_move_constructor(
                    method.type->parameters.front()->is_reference &&
                    method.type->parameters.front()->is_rvalue_reference;
         });
+}
+
+bool CIRGen::record_declares_defaulted_copy_assignment(
+    const frontend::RecordInfo& record) const {
+    for (const auto& method : record.methods) {
+        if (method.name != "operator=" || !method.is_defaulted || !method.type ||
+            method.type->kind != frontend::TypeKind::Function ||
+            method.type->parameters.size() != 1) {
+            continue;
+        }
+        const auto& parameter = *method.type->parameters.front();
+        // A copy assignment's parameter is this class by value or by reference;
+        // an `operator=(int) = default` is not a copy assignment.
+        if (parameter.kind == frontend::TypeKind::Record && parameter.record &&
+            parameter.record.get() == &record) {
+            return true;
+        }
+        if (parameter.is_reference && parameter.element &&
+            parameter.element->kind == frontend::TypeKind::Record &&
+            parameter.element->record.get() == &record) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void CIRGen::collect_function(const frontend::AstNode& specifiers,
