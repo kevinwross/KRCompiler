@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T16:15:00-08:00 — member overloading and defaulted assignment gate (Windows + Linux), family gate and ARM64
+Revision: 27d4bfb (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1183/1183
+windows-msvc-release  PASS 1183/1183
+linux-gcc-debug       PASS 858/858
+linux-gcc-release     PASS krc_tests 458/458  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 858/858
+linux-sanitize        PASS 858/858
+family gate           PASS 20/20  (krcompiler debug+release 1183, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1182/1182 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,176 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: same-arity overload sets inside class-template instances still collapse to the first overload (priority 23); overloaded virtuals and binary/unary operators outside compound assignment still use name-only lookup; the move-assignment clause of defaulted-copy-deletion and string::operator=(const char*) remain open (priority 24)
+
+This gate covers priorities 18 and 22: a defaulted copy assignment beside a user-declared move constructor is now diagnosed as implicitly deleted, and member calls rank candidates by implicit-object and argument conversion instead of silently taking the first declaration, with named not-viable and ambiguous diagnostics. The signature-qualified member symbol spelling is recorded in ADR 0071, the const-declarator recursion defect is fixed, and three previously unreachable <string> declarations now work. The push used the fail-closed push script, and BitWhiz wrote its own log entry.
+
+
 2026-11-30T14:55:00-08:00 — stdlib slice gate (Windows + Linux), family gate and ARM64
 Revision: b530b72 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
 
