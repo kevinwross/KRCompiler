@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T20:10:00-08:00 — typed data images and global value construction gate (Windows + Linux), family gate and ARM64
+Revision: 9f4eb0a (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1205/1205
+windows-msvc-release  PASS 1205/1205
+linux-gcc-debug       PASS 867/867
+linux-gcc-release     PASS krc_tests 470/470  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 867/867
+linux-sanitize        PASS 867/867
+family gate           PASS 20/20  (krcompiler debug+release 1205, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1202/1202 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,281 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: padded-aggregate GEP addressing on KR216/KR16, file-scope `int x = 1.5;` and KR32 global alignment are being fixed as priorities 27-29; template-instance overload collapse and the move-assignment deletion clause remain open (priorities 23-24)
+
+This gate covers priorities 25 and 26: floating and aggregate constant initialisers are folded into typed target-width data images (ADR 0072) instead of zero words, block-scope float statics are no longer dropped, and an argument-list global initialiser selects the value constructor while default/copy/aggregate shapes are unchanged. KR32, KR216 and KR232 now carry correct bytes and execute the counted fixtures at all four levels; KR16 rejects the float types at declaration, unchanged. BitWhiz wrote its own log entry again.
+
+
 2026-11-30T19:31:55-08:00 — global float initialisers and file-scope value construction (Windows debug)
 Revision: 9b80bac (HEAD; the docs-only commit made during this batch) plus the uncommitted priority-25/26 batch — no commits this round
 
