@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T07:20:00-08:00 — kr232 and kr216 standalone displays (Windows + Linux), family gate; ARM64 suspended
+Revision: kr232 de0951d plus the family-runner mirror fix and kr216 3d4da1d plus the embedded-path fix
+
+windows-msvc-debug    PASS 1256/1256   (jobs 8; compiler tree unchanged by this batch)
+windows-msvc-release  PASS 1256/1256   (jobs 8)
+linux-gcc-debug       PASS 890/890
+linux-gcc-release     PASS krc_tests 522/522
+linux-clang-debug     PASS 890/890
+linux-sanitize        PASS 877/877
+family gate           PASS 20/20  (krcompiler 1256, kr32 49, kr16 68, kr216 68, kr232 kernel rows 42/41, krdbg 5 + Linux halves)
+ARM64 (BitWhiz)       NOT RUN - suspended 2026-12-01; the family gate no longer runs it and gate-clean skips its step.
+not verified: ARM64 (suspended); interactive input forwarding in the Win32/SDL2 presenters (backends compile, windows opened and closed, but no test delivers a human key/click); kr216 full CLI adoption (P3) and kr32 CLI adoption (P4) remain in phase 1
+
+This gate covers ADR 0074 M1.4. kr232 now presents its own committed framebuffer or terminal through krc::presenter: --display (auto/window/headless/null), --display-source, --screenshot and KR232_WITH_PRESENTER (default ON; OFF keeps the headless build and fails display requests loudly), with frame-number gating on the same committed surface --frame-hash reads, text mode via the terminal TextDisplay with key/text/click forwarding, and P6 screenshots on every stop path. Default-tree rows 11 -> 13, kernel rows 37 -> 42 (41 without Node); presentation hashes 8c3d508a3f1d51f7 (frame) and 80da04273d130b85 (text); goldens byte-identical between MSVC and GCC. kr216 renders Machine::display() through the presenter: --display, --screenshot, KR216_DISPLAY headless switch, canonical surface-1 aliases accepted silently, event forwarding into the line editor/keyboard/click queues, and null-mode output identical to --display-dump; rows 63 -> 68, presentation hash 10255113219835817495, committed PPM byte-identical MSVC/GCC. Two integration defects were traced and fixed rather than waived: (1) the new kr216 display test used CMAKE_SOURCE_DIR, which is krdbg root when kr216 is embedded, so its script lookup failed — now relative to the kr216 tree; (2) the family Linux runner started each repository mirror and gate in parallel, and krdbg builds kr216/kr232 as subdirectories, so it could configure against a one-revision-old mirror — the runner now mirrors all consumers synchronously before any gate starts. With both fixed the family gate is 20/20. The frozen docs/vm-cli.md does not yet list --display/--display-source/--screenshot; both siblings accepted them as local extensions so the vmcli schema golden is unchanged, and promoting them to the surface is the remaining contract item.
+
+
 2026-12-01T06:55:00-08:00 — kr232 surface adoption and krc-presenter (Windows + Linux), family gate; ARM64 suspended
 Revision: 7e6367c (gated and pushed compiler tree) with kr232 4488744 and krdbg c1b64d1
 
