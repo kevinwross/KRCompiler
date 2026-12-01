@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T22:59:00-08:00 — overloads, assignment, padded aggregates, scalar conversion, global alignment and host decisions (Windows + Linux), family gate and ARM64
+Revision: 87a4f80 (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
+
+windows-msvc-debug    PASS 1229/1229
+windows-msvc-release  PASS 1229/1229
+linux-gcc-debug       PASS 877/877
+linux-gcc-release     PASS krc_tests 498/498  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 877/877
+linux-sanitize        PASS 877/877
+family gate           PASS 20/20  (krcompiler debug+release 1229, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1222/1222 — the conditional KR216 and KR16 executed rows differ from Windows; krc_tests 6,409 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: appended items 30–33 and 37 (parallel ctest, stdlib slices, dynamic function-pointer noexcept, fresh-LF cross-host identity, optimiser pass); the hosted-CI and KR16 C++/EH decisions remain with the owner; ADR 0074 phase 1 is specified but not implemented
+
+This gate covers the five remaining priorities plus the host-surface decisions. 23: member declarations record their types including template bindings and virtual slots are keyed by signature, so template-instance same-arity overloads and virtual overload sets resolve, and member operators/assignment rank candidates by conversion (ADR 0073); 24: a declared move assignment deletes the defaulted copy assignment and `string::operator=(const char*)` is reachable. 27: padded-aggregate GEP offsets align each field and the KR216 type_alignment now agrees with the front end. 28: file-scope scalar initialisers of another arithmetic type are folded instead of zero-filled. 29: the KR32/KR216/KR232 backends emit real global alignment, the assemblers report the strictest data alignment and the KRO writer records it, so a double global is 8-aligned. ADR 0074 records the owner decisions on the shared presenter, krdbg embedding, the canonical CLI and a KR16 text terminal. The family gate caught two regressions that the targeted suites had missed: a Linux-only `int64_t`/`long long` binding in the scalar fold, and increment/decrement operator symbols mismatching their declarations (plus the postfix overload path); both were fixed and the re-run is the green one recorded here. The first ARM64 attempt after the local commits verified the previously pushed revision because check-arm64 pulls origin/master; after the gate-push landed, the run on 87a4f80 is the evidence. Three read-only studies informed ADR 0074 and the CI/KR16 memos; a phase-1 implementation spec (presenter, krvm surface 1, krdbg packaging) is prepared and awaits a separate goal.
+
+
 2026-11-30T20:10:00-08:00 — typed data images and global value construction gate (Windows + Linux), family gate and ARM64
 Revision: 9f4eb0a (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
 
