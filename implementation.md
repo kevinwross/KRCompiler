@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T08:55:00-08:00 — new defaults: --max-steps=0 and --display=window (Windows + Linux), family gate; ARM64 suspended
+Revision: surface contract commit plus this record; kr232 defaults commit; kr216 defaults commit
+
+windows-msvc-debug    PASS 1256/1256   (jobs 8)
+windows-msvc-release  PASS 1256/1256   (jobs 8)
+linux-gcc-debug       PASS 890/890
+linux-gcc-release     PASS krc_tests 537/537  (unit suite; 8,156 assertions)
+linux-clang-debug     PASS 890/890
+linux-sanitize        PASS 877/877
+family gate           PASS 20/20  (krcompiler 1256, kr32 49, kr16 68, kr216 85, kr232 kernel rows 42/41, krdbg 5 + Linux halves)
+ARM64 (BitWhiz)       NOT RUN - suspended 2026-12-01.
+not verified: ARM64 (suspended); interactive input in the presenter windows beyond the smoke runs; kr32 and kr16 do not yet implement the new defaults (their parsers are unadopted; the contract states the defaults they must adopt in P4/P5)
+
+This gate covers the owner's default changes on the completed phase-1 surface. --max-steps now defaults to 0 on all four VMs (no limit: stop only on halt, trap, break, window close or host error) and --display defaults to window, so a plain `kr232 vm <image>` or `kr216 vm <image>` opens the platform window; --display=null/headless opts out, --screenshot without --display stays headless, and a window backend that cannot open is a named host error (125 under the family policy). The contract, spec tables, help and schema golden were updated (46,047 -> 46,076 bytes, SHA-256 337985419D18A07DFEEBF55BCEC186129FB543C4F95DF66DB1D14A92B0B87A0C) and ADR 0074 decision 11 records the compatibility cost. Both VMs now pass --display=null and an explicit budget in every automated caller: kr232 rows stay 13/42 and kr216 85/79, all display goldens, hashes and dump-schema equality are unchanged. Smoke evidence: a plain kr232 run kept a window open past 2,408,448 instructions (beyond the old implicit 1,000,000) and closed cleanly, and a plain kr216 run kept its window up until killed; headless and screenshot forms stay windowless. The family gate re-ran all six repositories: 20/20.
+
+
 2026-12-01T08:05:00-08:00 — surface promotion, kr232 deduplication and kr216 CLI adoption (Windows + Linux), family gate; ARM64 suspended
 Revision: krcompiler 0cc20b6 plus this record; kr232 consumption commit; kr216 adoption commit
 
