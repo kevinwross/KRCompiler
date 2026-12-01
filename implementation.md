@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T06:15:00-08:00 — krvm surface 1 contract and vmcli package (Windows + Linux), family gate; ARM64 suspended
+Revision: 295c8d4 (the gated and pushed tree)
+
+windows-msvc-debug    PASS 1252/1252   (jobs 8)
+windows-msvc-release  PASS 1252/1252   (jobs 8)
+linux-gcc-debug       PASS 886/886
+linux-gcc-release     PASS krc_tests 522/522  (unit suite; 7,407 assertions)
+linux-clang-debug     PASS 886/886
+linux-sanitize        PASS 877/877
+family gate           PASS 20/20  (krcompiler debug+release 1252, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5)
+ARM64 (BitWhiz)       NOT RUN - suspended 2026-12-01 by owner decision; gate-clean skips it unless -IncludeArm64 and the per-batch BitWhiz rule is lifted. docs/arm64-test-log.md is stale.
+not verified: ARM64 (suspended); krdbg packaging and the KR16 terminal are phase 2/separate session; the core table publishes P1-P4 targets while the 49-map records what the binaries accept today
+
+This gate covers ADR 0074 M1.0/M1.1: docs/vm-cli.md freezes the surface (grammar, common core with per-VM units, namespaced extensions, the 49-spelling alias map, strict validation, dump-schema, family exit policy) and docs/vm-cli.schema.json validates the schema document; the header-only krc::vmcli package implements parsing/help/schema, installs and exports like krc::display, and an external find_package consumer builds and runs. Two rows (vmcli unit and package consumer) raise the suite from 1250 to 1252; the Linux row counts differ from Windows because the executed-image rows are Windows-only and the package/unit rows register per preset. The second compiler was exercised directly with g++ 15.2 and clang++ 21.1.8, which caught partial designated initializers MSVC accepted; the fix is in the committed table code. No VM was modified in this batch. This is the first batch under the ARM64 suspension: the family gate and Windows/Linux gates ran; BitWhiz did not.
+
+
 2026-12-01T03:40:00-08:00 — alloca load elimination and the final batch (Windows + Linux), family gate and ARM64
 Revision: 374dfb9 (the gated and pushed tree), with krdbg c1b64d1 for the regenerated fixtures; the ARM64 entry for this revision was written by the automation and is included here
 
