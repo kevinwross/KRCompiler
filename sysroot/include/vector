@@ -8,14 +8,23 @@
 // moves the live elements into a fresh block and destroys the old ones.
 //
 // The element type must be default-constructible and copy-assignable. The
-// allocator is always malloc, `iterator`/`const_iterator` typedefs are absent
-// (the front end does not resolve a class-template typedef as a member's return
-// type), and `at`, `resize`, `emplace_back`, and the fill and range forms of
-// `insert` are not provided. `erase` carries its range form as a defaulted
-// second parameter, whose call syntax is the standard one.
+// allocator is always malloc, `iterator`/`const_iterator`/`size_type` typedefs
+// are absent (the front end does not resolve a class-template typedef as a
+// member declaration's type), and `emplace_back` is the zero-argument form
+// only: the forms that construct from arguments need a member function
+// template, which the front end does not have. `erase` carries its range form
+// as a defaulted second parameter, whose call syntax is the standard one.
+//
+// Value-initialisation (`resize(n)` and `emplace_back()`) zeroes the slot and
+// then default-constructs the element. The front end does not lower `T()`, or a
+// placement new with an empty initialiser, as value-initialisation for a scalar
+// `T` (it emits no store), so the zero fill supplies it; a class `T` has its
+// constructor run over zeroed storage, which no defined program can observe.
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
+#include <stdexcept>
 
 void __krc_destroy(void* object);
 
@@ -82,8 +91,33 @@ public:
     size_t capacity() const { return capacity_; }
     bool empty() const { return size_ == 0; }
 
+    // `operator[]` does not check the index; `at` does and throws
+    // `std::out_of_range`, which the runtime's exception machinery carries. A
+    // profile without exceptions cannot throw: the check then stops the program
+    // instead, which is the same contract without unwinding.
     T& operator[](size_t index) { return data_[index]; }
     const T& operator[](size_t index) const { return data_[index]; }
+    T& at(size_t index) {
+        if (index >= size_) {
+#ifdef __kr16__
+            abort();
+#else
+            throw out_of_range("std::vector::at");
+#endif
+        }
+        return data_[index];
+    }
+    const T& at(size_t index) const {
+        if (index >= size_) {
+#ifdef __kr16__
+            abort();
+#else
+            throw out_of_range("std::vector::at");
+#endif
+        }
+        return data_[index];
+    }
+
     T& front() { return data_[0]; }
     const T& front() const { return data_[0]; }
     T& back() { return data_[size_ - 1]; }
@@ -99,6 +133,44 @@ public:
     void clear() {
         destroy_all();
         size_ = 0;
+    }
+
+    // Grow to `wanted` elements, value-initialising each new one (a zero for a
+    // scalar element), or shrink by destroying the trailing elements. A growing
+    // resize reallocates when the capacity is short.
+    void resize(size_t wanted) {
+        if (wanted > size_) {
+            reserve(wanted);
+            while (size_ < wanted) {
+                value_construct(data_ + size_);
+                ++size_;
+            }
+        } else {
+            while (size_ > wanted) {
+                --size_;
+                destroy(data_ + size_);
+            }
+        }
+    }
+
+    // The fill form: each new element is value-initialised and then assigned
+    // `value`, matching the header's construct-then-assign model. `value` is a
+    // by-value copy, so a copy of an element of this vector is safe even when
+    // the resize reallocates.
+    void resize(size_t wanted, T value) {
+        if (wanted > size_) {
+            reserve(wanted);
+            while (size_ < wanted) {
+                value_construct(data_ + size_);
+                data_[size_] = value;
+                ++size_;
+            }
+        } else {
+            while (size_ > wanted) {
+                --size_;
+                destroy(data_ + size_);
+            }
+        }
     }
 
     void reserve(size_t wanted) {
@@ -133,6 +205,19 @@ public:
         ++size_;
     }
 
+    // The zero-argument form of emplace: constructs the new last element in
+    // place with T's default constructor, so no copy assignment runs before it
+    // is usable. The forms that construct from arguments need a member function
+    // template, which the front end does not have.
+    T& emplace_back() {
+        if (size_ == capacity_) {
+            reserve(capacity_ == 0 ? 4 : capacity_ * 2);
+        }
+        value_construct(data_ + size_);
+        ++size_;
+        return data_[size_ - 1];
+    }
+
     void pop_back() {
         if (size_ > 0) {
             --size_;
@@ -158,6 +243,70 @@ public:
         }
         data_[index] = value;
         ++size_;
+        return data_ + index;
+    }
+
+    // Insert `count` copies of `value` before `position`, shifting the elements
+    // at and after it `count` places right and growing with `reserve` when the
+    // result does not fit. Returns the position of the first inserted element.
+    // `value` is a by-value copy, so a copy of an element of this vector is
+    // safe even when the insert reallocates. A zero count inserts nothing.
+    T* insert(T* position, size_t count, T value) {
+        const size_t index = static_cast<size_t>(position - data_);
+        if (count != 0) {
+            if (size_ + count > capacity_) {
+                reserve(size_ + count);
+            }
+            size_t created = 0;
+            while (created < count) {
+                new (data_ + size_ + created) T;
+                ++created;
+            }
+            size_t move = size_;
+            while (move > index) {
+                --move;
+                data_[move + count] = data_[move];
+            }
+            size_t filled = 0;
+            while (filled < count) {
+                data_[index + filled] = value;
+                ++filled;
+            }
+            size_ += count;
+        }
+        return data_ + index;
+    }
+
+    // Insert the half-open range `[first, last)` before `position`, growing with
+    // `reserve` when the result does not fit. Returns the position of the first
+    // inserted element. The range must not be a pair of iterators into this
+    // vector: a growth reallocates the storage before the values are read. An
+    // empty range is a no-op.
+    T* insert(T* position, T* first, T* last) {
+        const size_t index = static_cast<size_t>(position - data_);
+        const size_t count = static_cast<size_t>(last - first);
+        if (count == 0) {
+            return data_ + index;
+        }
+        if (size_ + count > capacity_) {
+            reserve(size_ + count);
+        }
+        size_t created = 0;
+        while (created < count) {
+            new (data_ + size_ + created) T;
+            ++created;
+        }
+        size_t move = size_;
+        while (move > index) {
+            --move;
+            data_[move + count] = data_[move];
+        }
+        size_t copied = 0;
+        while (copied < count) {
+            data_[index + copied] = first[copied];
+            ++copied;
+        }
+        size_ += count;
         return data_ + index;
     }
 
@@ -192,6 +341,15 @@ public:
 
 private:
     static void destroy(T* value) { __krc_destroy(value); }
+
+    // Value-initialise one new slot: zero the storage and then default-construct
+    // the element. A scalar element reads back as zero, which the empty
+    // initialiser the language would use here does not produce on this front
+    // end; a class element's constructor runs over the zeroed storage.
+    static void value_construct(T* slot) {
+        memset(slot, 0, sizeof(T));
+        new (slot) T;
+    }
 
     void destroy_all() {
         while (size_ > 0) {

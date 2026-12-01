@@ -101,6 +101,38 @@ Generated generate_cxx_with_sysroot(std::string source, krc::target::TargetId ta
     return generate_for(std::move(source), target, true, std::move(options));
 }
 
+// Counts the calls and invokes of `callee` in every function named
+// `function_name`. An overloaded member has one function per signature, so the
+// caller names the exact symbol it expects rather than the plain spelling.
+std::size_t count_calls(const krc::ir::Module& module, std::string_view function_name,
+                        std::string_view callee) {
+    std::size_t count = 0;
+    for (const auto& function : module.functions()) {
+        if (!function || function->name != std::string(function_name)) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target_function =
+                    dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+                if (target_function && target_function->name == std::string(callee)) {
+                    ++count;
+                }
+            }
+        }
+    }
+    return count;
+}
+
 Generated generate_kr216(std::string source) {
     return generate_for(std::move(source), krc::target::TargetId::Kr216, false);
 }
@@ -523,44 +555,90 @@ int use(void) {
         REQUIRE(generated.module);
         CHECK(generated.verifier_error.empty());
 
-        const auto calls_in = [&](std::string_view function_name,
-                                  std::string_view callee) {
-            std::size_t count = 0;
-            for (const auto& function : generated.module->functions()) {
-                if (!function || function->name != function_name) {
-                    continue;
-                }
-                for (const auto& block : function->blocks) {
-                    if (!block) {
-                        continue;
-                    }
-                    for (const auto& instruction : block->instructions) {
-                        if (!instruction ||
-                            (instruction->opcode != krc::ir::Opcode::Call &&
-                             instruction->opcode != krc::ir::Opcode::Invoke) ||
-                            instruction->operands.empty() ||
-                            !instruction->operands.front()) {
-                            continue;
-                        }
-                        const auto* target_function =
-                            dynamic_cast<const krc::ir::Function*>(
-                                instruction->operands.front());
-                        if (target_function && target_function->name == callee) {
-                            ++count;
-                        }
-                    }
-                }
-            }
-            return count;
-        };
         // Insert constructs the new slot and shifts the elements after it with
-        // the element's own assignment operator, not a raw field copy.
-        CHECK(calls_in("vector__Item_insert", "Item_ctor_0_value") == 1);
-        CHECK(calls_in("vector__Item_insert", "Item_op_eq_lvalue") >= 2);
+        // the element's own assignment operator, not a raw field copy. The
+        // member is now part of an overload set, so its symbol carries the
+        // parameter signature (ADR 0071).
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_RItem",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_RItem",
+                          "Item_op_eq_lvalue") >= 2);
         // Erase shifts the survivors with the assignment operator and destroys
         // each removed element through the vector's helper.
-        CHECK(calls_in("vector__Item_erase", "Item_op_eq_lvalue") == 1);
-        CHECK(calls_in("vector__Item_erase", "vector__Item_destroy") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_erase", "Item_op_eq_lvalue") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_erase", "vector__Item_destroy") == 1);
+    }
+}
+
+TEST_CASE("The shipped <vector> header lowers resize, emplace_back and the insert forms") {
+    // The growth slice of the header: `emplace_back()` constructs through the
+    // header's value-initialisation helper, `resize` grows through the same
+    // helper and shrinks through the element destructor, and the fill and range
+    // insert overloads are distinct symbols that construct their new slots and
+    // shift by assignment. `at` lowers its bound check to the out_of_range
+    // constructor. Both targets the header ships for are compiled.
+    for (const auto target : {krc::target::TargetId::Kr32, krc::target::TargetId::Kr232}) {
+        const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <vector>
+
+struct Item {
+    int value;
+    Item() : value(0) {}
+    Item(const Item& other) : value(other.value) {}
+    Item& operator=(const Item& other) { value = other.value; return *this; }
+    ~Item() {}
+};
+
+int use(void) {
+    std::vector<Item> items;
+    items.push_back(Item());
+    Item extra[1];
+    items.emplace_back();
+    items.resize(4);
+    items.resize(1);
+    items.resize(3, Item());
+    items.insert(items.begin(), 2, Item());
+    items.insert(items.begin(), extra, extra + 1);
+    const std::vector<Item>& view = items;
+    return items.at(0).value + view.at(0).value;
+}
+)SRC",
+                                                     target);
+        CHECK_FALSE(generated.had_errors);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        // Value-initialisation zeroes the slot and then default-constructs the
+        // element; emplace_back and both resizes reach it.
+        CHECK(count_calls(*generated.module, "vector__Item_value_construct", "memset") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_value_construct",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_emplace_back",
+                          "vector__Item_value_construct") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul",
+                          "vector__Item_value_construct") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul",
+                          "vector__Item_destroy") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul_RItem",
+                          "vector__Item_value_construct") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul_RItem",
+                          "Item_op_eq_lvalue") == 1);
+        // The fill insert default-constructs its new slots and runs the
+        // element's assignment for the shift and for each filled slot.
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_ul_RItem",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_ul_RItem",
+                          "Item_op_eq_lvalue") == 2);
+        // The range insert does the same from the source range.
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_pRItem_pRItem",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_pRItem_pRItem",
+                          "Item_op_eq_lvalue") == 2);
+        // `at` on both receivers builds the out_of_range it throws.
+        CHECK(count_calls(*generated.module, "vector__Item_at",
+                          "out_of_range_ctor_1_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_at__const",
+                          "out_of_range_ctor_1_value") == 1);
     }
 }
 

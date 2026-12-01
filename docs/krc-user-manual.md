@@ -690,7 +690,14 @@ Known limits:
   naming the label, because the transfer would skip the object's construction or
   the catch's start.
 - Zero-argument functional casts such as `T()` are rejected; use `T x = 0;` for
-  arithmetic types.
+  arithmetic types. In a class template, `new (slot) T()` is accepted but does
+  not value-initialise a scalar `T` (it emits no store), and `T()`, `T value{}`
+  and `T value = {}` are rejected when instantiated for a scalar. `<vector>`'s
+  value-initialising members (`resize(n)`, `emplace_back()`) zero the slot before
+  default-constructing the element for this reason.
+- A bare `return;` in a void function does not run the destructors of the
+  function's local objects or by-value parameters; `return expression;` and a
+  trailing exit do. Keep an owning function to one exit until that is fixed.
 - `get<I>` and the parts of `<tuple>` that need it are absent.
 - Member templates, callables as template parameters, and `<threads.h>` are
   absent. The VM is single-threaded; `thread_local` is static storage with a
@@ -708,8 +715,10 @@ the element requirements, the declarations that are present but not reachable,
 and the facilities the subset omits.
 
 A vector inserts and removes elements at any position. `insert(position, value)`
-shifts the elements at and after `position` one place right by assignment and
-grows the storage with `reserve` when it is full. `erase(position)` removes one
+inserts one element, `insert(position, count, value)` inserts `count` copies and
+`insert(position, first, last)` inserts a half-open range; each shifts the
+elements at and after `position` to the right by assignment and grows the storage
+with `reserve` when the result does not fit. `erase(position)` removes one
 element and `erase(first, last)` removes the half-open range; both shift the
 survivors down by assignment and destroy each removed element exactly once. The
 element type must be default-constructible and copy-assignable, and its own
@@ -718,15 +727,33 @@ moves that resource rather than field-copying it. `erase` carries its range form
 as a defaulted second parameter rather than a second declaration; that call
 syntax is the standard one.
 
+A vector also grows and checks: `resize(n)` appends value-initialised elements (a
+zero for a scalar) and `resize(n, value)` appends copies of `value`, both
+destroying the trailing elements when the new size is smaller; `emplace_back()`
+constructs the new last element in place (the zero-argument form only, because a
+member function template is absent); and `at(index)` is the bounds-checked
+accessor, throwing `std::out_of_range` on KR32, KR216 and KR232 and calling
+`abort()` on KR16, while `operator[]` stays unchecked.
+
+A string owns a NUL-terminated byte sequence. `push_back(char)` and `pop_back()`
+grow and shrink it one byte at a time; `find` takes a character, a C string or
+another string and reports the first position at or after an optional offset, or
+`std::string::npos`; and `compare` reports the byte order of two sequences.
+`std::string::npos` is an enumerator with the value -1, so a comparison with the
+position `find` returns behaves as the standard's constant does; [stdlib.md](stdlib.md)
+records why it is not a static data member, and why `substr` is absent from the
+subset for now.
+
 A same-name member function is selected by its argument list: candidates of the
 matching arity are ranked by the same conversion rules an ordinary call uses, so
 `f(int)` and `f(const char*)` both work, and a call no overload can serve is
 diagnosed as not viable or ambiguous instead of taking the first declaration. A
-class's copy and move assignment operators are still selected for assignment by
-their operand rather than as ordinary overloads, so `<string>`'s
-`operator=(const char*)` is not reachable; [stdlib.md](stdlib.md) records it and
-the subset that does work. The rest of the subset compiles and runs on the
-targets that support C++.
+declared assignment operator is selected from its operand: a class's copy and
+move assignment operators serve an lvalue and an rvalue, and a non-copy
+`operator=` such as `<string>`'s `operator=(const char*)` is selected by its
+argument's conversion, so `text = "literal"` calls it. [stdlib.md](stdlib.md)
+records the parameter forms and the subset that does work. The rest of the
+subset compiles and runs on the targets that support C++.
 
 Exceptions use the C++ ABI runtime — `libkrcrt.kro` on KR32, `libc.c` on KR216,
 `libc_full.c` on KR232 — plus `eh.s`. A program that throws must link both,

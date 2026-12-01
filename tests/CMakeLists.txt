@@ -2012,6 +2012,22 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
         set_tests_properties(krc_run_kr16_std_array PROPERTIES
             DEPENDS krc_link_kr16_std_array)
+        add_test(NAME krc_run_kr16_vector_resize_emplace_insert
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR16_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_vector_resize_emplace_insert.kr16
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
+        set_tests_properties(krc_run_kr16_vector_resize_emplace_insert PROPERTIES
+            DEPENDS krc_link_kr16_vector_resize_emplace_insert)
+        add_test(NAME krc_run_kr16_string_mutation_search
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR16_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_string_mutation_search.kr16
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
+        set_tests_properties(krc_run_kr16_string_mutation_search PROPERTIES
+            DEPENDS krc_link_kr16_string_mutation_search)
         add_test(NAME krc_run_kr16_linked
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR16_VM}
@@ -2825,6 +2841,33 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/std_array_kr16.cpp
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_array_kr16.kr16
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
+    # The <vector> growth slice on the sixteen-bit profile. It allocates, so
+    # libcrt is linked for malloc/free. `at` is exercised on valid indices only:
+    # this profile has no exceptions, so an out-of-range `at` calls abort().
+    add_test(NAME krc_link_kr16_vector_resize_emplace_insert
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
+                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
+                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
+                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_resize_emplace_insert.cpp
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_vector_resize_emplace_insert.kr16
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
+    # The <string> mutation and search slice on the sixteen-bit profile; it
+    # allocates, so libcrt is linked for malloc/free.
+    add_test(NAME krc_link_kr16_string_mutation_search
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
+                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
+                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
+                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_mutation_search.cpp
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_string_mutation_search.kr16
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
     add_test(NAME krc_link_kr16_stdio
         COMMAND ${CMAKE_COMMAND}
@@ -10415,6 +10458,129 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_insert_erase_kr232
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
+# The growth slice of <vector>: `at` checked access, `resize` (value- and
+# fill-initialised), zero-argument `emplace_back`, and the fill and range
+# `insert` forms. The fixture counts a record element's constructions,
+# assignments and destructors, so a raw field copy, a missing destructor or an
+# out-of-place append fails it, and it checks fill/range insert against
+# repeated single inserts and the reallocation of a full vector. It calls `at`,
+# so on KR232 the exception runtime is linked even though it never throws.
+add_test(NAME krc_link_vector_resize_emplace_insert
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_resize_emplace_insert.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_resize_emplace_insert_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    add_test(NAME krc_run_vector_resize_emplace_insert
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/vector_resize_emplace_insert_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_vector_resize_emplace_insert PROPERTIES
+        DEPENDS krc_link_vector_resize_emplace_insert)
+endif()
+if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    add_test(NAME krc_run_vector_resize_emplace_insert_kr232
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_resize_emplace_insert.cpp
+                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DEXTRA_NO_FAR=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_resize_emplace_insert_kr232
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
+# The bound-checked accessor's error path: `at` throws `std::out_of_range` on a
+# bad index for both the mutable and the const receiver, the handler hierarchy
+# (out_of_range, logic_error, exception) catches it, and the vector is usable
+# afterwards. `operator[]` stays unchecked, so it has no out-of-range result to
+# observe. A program that can throw links the exception runtime on both targets.
+add_test(NAME krc_link_vector_at_out_of_range
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_at_out_of_range.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_at_out_of_range_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    add_test(NAME krc_run_vector_at_out_of_range
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/vector_at_out_of_range_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_vector_at_out_of_range PROPERTIES
+        DEPENDS krc_link_vector_at_out_of_range)
+endif()
+if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    add_test(NAME krc_run_vector_at_out_of_range_kr232
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_at_out_of_range.cpp
+                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DEXTRA_NO_FAR=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_at_out_of_range_kr232
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
+# The <string> mutation and search slice: `push_back`, `pop_back`, the three
+# `find` overloads with `npos`, and `compare`. The fixture keeps the expected
+# bytes in `strcmp` comparisons because comparing a string with a prvalue
+# std::string operand is a separate open IRGen defect.
+add_test(NAME krc_link_string_mutation_search
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_mutation_search.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_mutation_search_linked.kr32
+            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    add_test(NAME krc_run_string_mutation_search
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/string_mutation_search_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_string_mutation_search PROPERTIES
+        DEPENDS krc_link_string_mutation_search)
+endif()
+if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    add_test(NAME krc_run_string_mutation_search_kr232
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_mutation_search.cpp
+                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_string_mutation_search_kr232
                 -DEXPECT_EXIT=42
                 -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
