@@ -231,6 +231,10 @@ exit code.
 Run it from a Developer shell: it calls bare `cmake`/`ctest`, unlike the
 per-repository gates.
 
+**The family gate is the per-batch pre-push check** — one family gate and one
+BitWhiz run per batch (§12.1) — not the milestone gate. The clean-build milestone
+gate is `scripts/gate-clean.ps1` (§11.1), and it is not run per push.
+
 **Every test image is build output.** A clean tree needs no checked-in binaries:
 
 | Repository | Generated at build time | Target |
@@ -586,6 +590,9 @@ bash scripts/gate-linux.sh --sanitize             # adds linux-sanitize
 bash scripts/gate-linux.sh --preset linux-clang-debug   # one named row
 ```
 
+The clean gate (§11.1) deletes the six mirrors' `build/` trees and runs this gate
+itself; the commands here remain for a session already on the Linux side.
+
 The staged-sysroot check always reads `build/linux-gcc-debug/stage/sysroot`, so
 run the default gate (or the gcc-debug row) at least once before a
 `--preset`-only run, or that check fails for a tree that was never configured.
@@ -693,6 +700,9 @@ ssh bitwhiz 'for r in krcompiler kr232 kr32 krdbg kr216 kr16; do rm -rf ~/repos/
 pwsh -File <family>\kr232\scripts\check-arm64.ps1
 ```
 
+The clean gate (§11.1) deletes these six trees over SSH itself and then runs this
+check; the commands above remain for a one-off ARM64 run outside it.
+
 ### 10.2 On the ARM64 host
 
 ```sh
@@ -754,6 +764,51 @@ A clean-build pass is expected to end with every family row passing; the gate
 builds what it tests and asserts counts so that a smaller suite cannot read as
 green. Today the single known exception is `kr216`'s `density_benchmark` (§8).
 
+### 11.1 The clean milestone gate in one command
+
+`scripts/gate-clean.ps1` is the milestone gate: it measures clean builds on the
+Windows host, the WSL Linux host and the ARM64 host from one committed revision,
+and it refuses rather than let the run shrink.
+
+```powershell
+pwsh -File scripts/gate-clean.ps1 -WhatIf     # print the plan; change nothing
+pwsh -File scripts/gate-clean.ps1             # the gate; print the record block
+pwsh -File scripts/gate-clean.ps1 -Record     # also append it to implementation.md
+pwsh -File scripts/gate-clean.ps1 -SkipArm64  # Windows + WSL Linux only
+```
+
+It runs, in order:
+
+1. a clean-tree and prerequisite check. A dirty tree, a missing `git`, `pwsh`,
+   `wsl.exe`, `ssh`, `scp`, a missing gate script, a WSL image that cannot see
+   this checkout or has no `rsync`, and an unreachable ARM64 host are all refused,
+   naming the thing that is missing, before anything is deleted;
+2. the VM restoration: the compiler's executed rows resolve their VMs at
+   configure time from `vm/`, then the legacy `build/vm/`, then (Windows only) a
+   sibling checkout's build output. The gate restores those copies into `vm/`
+   first and refuses if it cannot, because a run with a missing VM is green with
+   fewer rows — "the suite got smaller", not "a test failed";
+3. the Windows trees: `build/windows-msvc-debug` and `build/windows-msvc-release`
+   are resolved, printed, deleted, and `scripts/gate-windows.ps1` runs from
+   scratch (including the release archive check);
+4. the WSL trees: `~/mirrors/<repo>/build` is deleted for the six repositories
+   and `scripts/gate-linux.sh --sanitize` runs in the mirror, so
+   `linux-gcc-debug`, `linux-gcc-release`, `linux-clang-debug` and
+   `linux-sanitize` configure from scratch;
+5. the ARM64 trees: the six `~/repos/<repo>/build` trees are deleted over SSH and
+   `../kr232/scripts/check-arm64.ps1` runs; on success it appends its own entry to
+   `docs/arm64-test-log.md`;
+6. the `## Gate verification` block, printed most recent first in the same format
+   as the existing records. `-Record` inserts it after the heading in
+   `implementation.md`; without the flag the tracker is not touched.
+
+A failing gate does not stop the others: the block records the FAIL rows, the
+script exits 1, and the log of each gate is kept under
+`build/gate-clean/<timestamp>/`. `-WhatIf` resolves and prints the deletion paths,
+the commands, and the block, and changes nothing; it does not contact the ARM64
+host. The family gate is deliberately not part of this run (§12.1), so the block
+names it under `not verified`.
+
 ## 12. Known traps, in the order they bite
 
 1. **`cmake` is not on `PATH`.** Use a Developer PowerShell, or a gate script.
@@ -785,17 +840,45 @@ green. Today the single known exception is `kr216`'s `density_benchmark` (§8).
 12. **Do not edit a committed listing, fixture or image to make a row pass** —
     the drift rows exist to catch exactly that.
 
-## 13. What this document does not cover
-## 12.1 The family gate is the required pre-push check
+### 12.1 Gate cadence: per-batch gates, milestone clean gate
 
-- A change to compiler code, a test or a gate script runs `../kr232/scripts/check-family.ps1` before the batch is pushed; when ARM64 is in scope, `../kr232/scripts/check-arm64.ps1` runs as well. Record the result in `implementation.md` under `## Gate verification`.
-- **Both gates inspect the working tree, not git.** They build and test whatever is checked out, including uncommitted or unrelated dirty files, and neither compares the local HEAD with the remote. Run the gate on the revision you intend to publish, and treat a green gate on a dirty tree as evidence for that tree only.
-- The gate is local: there is no hosted runner. A pass on one host says nothing about another host's row.
+Three checks with three cadences: a targeted selection per edit, one family gate
+and one BitWhiz run per batch, and the clean milestone gate at a milestone close or
+once per session. Only the first is repeated often, and only on the rows the change
+touches.
+
+- **A fix batch gets a targeted test selection on the inner loop, not a matrix.**
+  Run the rows the change touches — `ctest --preset windows-msvc-debug -R <pattern>`,
+  or `linux-gcc-debug` in WSL — plus the unit binary when the change is in a library
+  it covers. The matrix (every configuration this host reaches) is for a boundary
+  change, per `AGENTS.local.md` tier 2, not for each edit.
+- **Before a batch is pushed, it takes one family gate and one BitWhiz run.**
+  `../kr232/scripts/check-family.ps1` and `../kr232/scripts/check-arm64.ps1`; record
+  both in `implementation.md`. One of each per batch is the budget. A batch that
+  needs a second run of either says why in the tracker: a second run is a fact about
+  the batch or the machine, and the record should say which.
+- **The clean gate is not a push step.** `scripts/gate-clean.ps1` (§11.1) deletes
+  every build tree and runs the Windows, WSL Linux and ARM64 gates. It is the
+  milestone gate: run it at a milestone close, before a tag, or once per session —
+  not per push.
+
+**The risk is stated rather than hidden.** A revision published between milestone
+gates has been verified on the inner loop plus its batch's family gate and BitWhiz
+run; it has no clean-build evidence for its own revision. A period with no milestone
+gate is a period with one toolchain's opinion, and a green family gate does not read
+as a clean host build.
+
+**Both gates inspect the working tree, not git.** They build and test whatever is
+checked out, including uncommitted or unrelated dirty files, and neither compares
+the local HEAD with the remote. Run them on the revision you intend to publish, and
+treat a green gate on a dirty tree as evidence for that tree only. Every gate is
+local: there is no hosted runner, and a pass on one host says nothing about another
+host's row.
 
 ### 12.2 One-command pre-push
 
-`scripts/push.ps1` packages the rule above as a fail-closed command. Instead of
-`git push`, from the developer shell:
+`scripts/push.ps1` packages the family-gate half of the rule above as a
+fail-closed command. Instead of `git push`, from the developer shell:
 
 ```powershell
 pwsh -File scripts\push.ps1 -DryRun    # print the decision; run and push nothing
@@ -818,6 +901,24 @@ repository outside the default family layout. The script is a command rather tha
 an installed git hook so it changes nothing about a clone that does not use it;
 using it is the policy, and `AGENTS.local.md` states it.
 
+### 12.3 The clean milestone gate
+
+`scripts/gate-clean.ps1` (§11.1) is the only gate that deletes the build trees on
+all three hosts, so its record is the clean-build evidence for a revision.
+`-Record` appends the `## Gate verification` block to `implementation.md`; without
+it the block is printed and the tracker is not touched. `-WhatIf` resolves and
+prints every deletion path, the commands and the block without deleting, building,
+contacting the ARM64 host or writing. `-SkipArm64` runs the Windows and WSL Linux
+halves only and names Linux ARM64 as not verified.
+
+It refuses on a dirty tree and on a missing prerequisite before the first
+deletion, and it refuses rather than run with an incomplete VM set: with a missing
+VM the executed rows leave the suite without failing a row. The family gate is
+deliberately not part of this run — it is the per-batch pre-push check (§12.1) — so
+the block names it under `not verified`. On a passing run `check-arm64.ps1` writes
+its own `docs/arm64-test-log.md` entry; commit that entry with the record.
+
+## 13. What this document does not cover
 
 - Policy and required tiers per change: `AGENTS.md` and `AGENTS.local.md` in each
   repository.
