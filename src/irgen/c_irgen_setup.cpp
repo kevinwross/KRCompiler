@@ -2109,79 +2109,28 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                 pair_split && declarator_is_const(*member->children[1]);
             // The record's method type was resolved when the class was
             // analysed, which is the only time a template instance's bindings
-            // are active; re-deriving it here would resolve T to the
-            // pattern's stub (ADR 0032).
+            // are active; Sema records that type on the declaration so reading
+            // it back here does not resolve T to the pattern's stub (ADR 0035).
             auto frontend_type = sema_.declaration_type(*member->children[0],
                                                         member->children[1].get());
             if (frontend_type && frontend_type->kind == frontend::TypeKind::Function &&
                 sema_.is_class_instance(record->tag)) {
-                // A class can record several methods under one name and arity: a
-                // copy constructor and a move constructor are both `Box#1`. The
-                // declaration's own declarator says which one this is, so the
-                // recorded type is matched on the parameter's value category.
-                // Without that, both declarations took the first recorded type
-                // and emitted the same `_rvalue` symbol, so the copy constructor
-                // was never generated (build/corpus/dup4.cpp).
-                bool declared_rvalue = false;
-                std::size_t declared_parameters = 0;
-                for (const auto* cursor = member->children[1].get(); cursor != nullptr;) {
-                    if (cursor->kind == frontend::AstKind::FunctionDeclarator) {
-                        for (const auto& parameter : cursor->children) {
-                            if (!parameter ||
-                                parameter->kind !=
-                                    frontend::AstKind::ParameterDeclaration) {
-                                continue;
-                            }
-                            if (declared_parameters == 0) {
-                                // The reference declarator sits beside the
-                                // specifiers, so the whole subtree is walked.
-                                const auto marks_rvalue =
-                                    [](const frontend::AstNode* node,
-                                       const auto& self) -> bool {
-                                    if (node == nullptr) {
-                                        return false;
-                                    }
-                                    if (node->kind ==
-                                            frontend::AstKind::ReferenceDeclarator &&
-                                        std::find(node->labels.begin(),
-                                                  node->labels.end(),
-                                                  "rvalue") != node->labels.end()) {
-                                        return true;
-                                    }
-                                    for (const auto& child_node : node->children) {
-                                        if (self(child_node.get(), self)) {
-                                            return true;
-                                        }
-                                    }
-                                    return false;
-                                };
-                                declared_rvalue =
-                                    marks_rvalue(parameter.get(), marks_rvalue);
-                            }
-                            ++declared_parameters;
-                        }
-                        break;
-                    }
-                    cursor = cursor->children.empty() ? nullptr
-                                                      : cursor->children.front().get();
-                }
+                // Confirm the reading against the record: an instance can record
+                // several methods under one name, and arity and reference
+                // category do not separate a same-arity pair such as `f(int)` and
+                // `f(double)`. Taking the first recorded type for both gave them
+                // one symbol, so the second overload was never emitted and a call
+                // to it lowered to nothing.
+                const auto declared_key = overload_type_key(frontend_type);
                 for (const auto& recorded : record->methods) {
                     if (recorded.name != method_name || !recorded.type ||
                         recorded.type->kind != frontend::TypeKind::Function) {
                         continue;
                     }
-                    if (recorded.type->parameters.size() != declared_parameters) {
-                        continue;
+                    if (overload_type_key(recorded.type) == declared_key) {
+                        frontend_type = recorded.type;
+                        break;
                     }
-                    const bool recorded_rvalue =
-                        !recorded.type->parameters.empty() &&
-                        recorded.type->parameters.front() &&
-                        recorded.type->parameters.front()->is_rvalue_reference;
-                    if (recorded_rvalue != declared_rvalue) {
-                        continue;
-                    }
-                    frontend_type = recorded.type;
-                    break;
                 }
             }
             if (!frontend_type || frontend_type->kind != frontend::TypeKind::Function) {
@@ -2397,6 +2346,27 @@ void CIRGen::clone_inherited_methods() {
             derived_methods.emplace(name, clone);
             function_source_names_[clone] = name;
             functions_[clone->name] = clone;
+            // The clone answers the same call the base declaration does, so it
+            // carries the base's declaration type and joins the derived class's
+            // signature table. Without the type a virtual call through an
+            // inherited member could not name its vtable slot and fell back to a
+            // static call, which skipped a further-derived override; without the
+            // signature entry a ranked call to an inherited overload found no
+            // function. The key encodes the constness only for a true overload
+            // set; a lone method, const or not, keeps the plain spelling.
+            if (const auto ast_type = function_ast_types_.find(base_function);
+                ast_type != function_ast_types_.end() && ast_type->second) {
+                function_ast_types_[clone] = ast_type->second;
+                auto source_name = name;
+                if (const auto separator = source_name.find('#');
+                    separator != std::string::npos) {
+                    source_name.resize(separator);
+                }
+                register_method_overload(
+                    *record, source_name,
+                    name.find("#const") != std::string::npos, ast_type->second,
+                    clone);
+            }
             additions.push_back({clone, body->second});
             class_additions.push_back({clone, record});
         }

@@ -593,8 +593,8 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                 const auto record = ir_records_.find(element);
                 if (record != ir_records_.end() && record->second) {
                     const auto destructor_name = "~" + record->second->tag;
-                    const int slot =
-                        virtual_slot(*record->second, destructor_name);
+                    const int slot = virtual_slot(
+                        *record->second, VirtualSlot{"~", false, std::string{}});
                     if (slot >= 0 &&
                         method_is_virtual(*record->second, destructor_name)) {
                         const auto methods =
@@ -717,7 +717,8 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                         if (method_is_virtual(*record->second,
                                               destructor_name)) {
                             destructor_slot = virtual_slot(
-                                *record->second, destructor_name);
+                                *record->second,
+                                VirtualSlot{"~", false, std::string{}});
                         }
                     }
                     for (auto* current = record->second; current != nullptr;
@@ -830,34 +831,45 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                 if (local->frontend_type &&
                     local->frontend_type->kind == frontend::TypeKind::Record &&
                     local->frontend_type->record) {
-                    const auto methods =
-                        class_methods_.find(local->frontend_type->record->tag);
-                    if (methods != class_methods_.end()) {
-                        auto method =
-                            methods->second.find("operator" + expression.text + "#0");
-                        if (method == methods->second.end()) {
-                            method =
-                                methods->second.find("operator" + expression.text);
-                        }
-                        if (method != methods->second.end()) {
-                            auto self = emit_lvalue(*expression.children.front());
-                            if (self.value) {
-                                auto* self_value = self.value;
-                                if (self_value->type !=
-                                    method->second->type->parameters[0]) {
-                                    self_value = builder_.create(
-                                        ir::Opcode::BitCast,
-                                        method->second->type->parameters[0],
-                                        {self_value}, "unary.this");
-                                }
-                                auto* call = create_call_instruction(
-                                    method->second, {self_value},
-                                    method->second->type->return_type,
-                                    "unary.operator");
-                                return reference_result(call, method->second, method->second->type->return_type);
-
-
+                    const auto operator_name = "operator" + expression.text;
+                    ir::Function* overload = nullptr;
+                    // A ranked unary operator uses the exact overload the front
+                    // end selected; a lone one keeps the historical keys.
+                    if (const auto* selection =
+                            sema_.member_call_selection(expression)) {
+                        overload = find_method_overload(
+                            local->frontend_type->record->tag, operator_name,
+                            selection->is_const, selection->type);
+                    }
+                    if (overload == nullptr) {
+                        const auto methods = class_methods_.find(
+                            local->frontend_type->record->tag);
+                        if (methods != class_methods_.end()) {
+                            auto method =
+                                methods->second.find(operator_name + "#0");
+                            if (method == methods->second.end()) {
+                                method = methods->second.find(operator_name);
                             }
+                            if (method != methods->second.end()) {
+                                overload = method->second;
+                            }
+                        }
+                    }
+                    if (overload != nullptr) {
+                        auto self = emit_lvalue(*expression.children.front());
+                        if (self.value) {
+                            auto* self_value = self.value;
+                            if (self_value->type != overload->type->parameters[0]) {
+                                self_value = builder_.create(
+                                    ir::Opcode::BitCast,
+                                    overload->type->parameters[0], {self_value},
+                                    "unary.this");
+                            }
+                            auto* call = create_call_instruction(
+                                overload, {self_value}, overload->type->return_type,
+                                "unary.operator");
+                            return reference_result(call, overload,
+                                                    overload->type->return_type);
                         }
                     }
                 }
@@ -1403,13 +1415,25 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
             const bool move_declared =
                 record_declares_reference_assignment(*record->second, true);
             ir::Function* method = nullptr;
-            if (reference_mode == 2) {
-                method = select_assignment(record->second->tag, 2);
-                if (!method && !move_declared) {
+            // A ranked assignment uses the exact operator the front end chose,
+            // which is how `a = "text"` reaches a declared operator=(const
+            // char*): the value category alone only ever names the copy or move
+            // assignment, whose parameter is the record. A ranking that names a
+            // defaulted operator has no body, so the fallback below keeps the
+            // deletion rules in charge.
+            if (const auto* selection = sema_.member_call_selection(expression)) {
+                method = find_method_overload(record->second->tag, "operator=",
+                                              selection->is_const, selection->type);
+            }
+            if (!method) {
+                if (reference_mode == 2) {
+                    method = select_assignment(record->second->tag, 2);
+                    if (!method && !move_declared) {
+                        method = select_assignment(record->second->tag, 1);
+                    }
+                } else {
                     method = select_assignment(record->second->tag, 1);
                 }
-            } else {
-                method = select_assignment(record->second->tag, 1);
             }
             if (!method && !copy_declared && !move_declared) {
                 method = select_assignment(record->second->tag, 0);
@@ -1439,6 +1463,15 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
                     source = emit_lvalue(*source_node);
                 }
                 if (source.value) {
+                    if (method->type->parameters.size() > 1) {
+                        // A parameter that is not the record itself (a
+                        // `const char*` assignment target) needs the argument
+                        // converted to its parameter type; the record boundary
+                        // paths already answer an exact type.
+                        source.value = promote(source.value, source.type,
+                                               method->type->parameters[1]);
+                        source.type = method->type->parameters[1];
+                    }
                     auto* self = address.value;
                     if (self->type != method->type->parameters[0]) {
                         self = builder_.create(
@@ -2131,7 +2164,8 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         // selected one overload of the name, which is called exactly; otherwise
         // the historical name lookup finds the lone method.
         ir::Function* method_function = nullptr;
-        if (const auto* selection = sema_.member_call_selection(expression)) {
+        const auto* const selection = sema_.member_call_selection(expression);
+        if (selection != nullptr) {
             method_function = find_method_overload(
                 current_class_->tag, expression.children[0]->text,
                 selection->is_const, selection->type);
@@ -2145,6 +2179,18 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     method_function = method->second;
                 }
             }
+        }
+        if (method_function == nullptr && selection != nullptr) {
+            // Sema ranked the overload set and chose a function, so the silence
+            // here is a lowering gap: a class-template instance whose two
+            // same-arity overloads collapsed to one signature used to drop the
+            // whole call and leave the function returning void. Name the defect
+            // instead of emitting a function with a missing call in it.
+            error(expression.location,
+                  "call to member function '" + current_class_->tag + "::" +
+                      expression.children[0]->text +
+                      "' has no generated definition");
+            return {};
         }
         if (method_function) {
             auto* self = lookup_local("this");
@@ -2189,8 +2235,11 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     current_class_->polymorphic &&
                     method_is_virtual(*current_class_,
                                       expression.children[0]->text)) {
-                    const int slot = virtual_slot(
-                        *current_class_, expression.children[0]->text);
+                    const int slot = virtual_slot_for_method(
+                        *current_class_, method_function,
+                        expression.children[0]->text,
+                        selection == nullptr ? -1
+                                             : (selection->is_const ? 1 : 0));
                     if (slot >= 0 && self_value->type &&
                         self_value->type->element) {
                         const auto byte_type = module_->types().int_type(8);
@@ -2281,6 +2330,7 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
             const auto source_record =
                 record_type ? ir_records_.find(record_type) : ir_records_.end();
             ir::Function* method_function = nullptr;
+            const auto* const selection = sema_.member_call_selection(expression);
             if (source_record != ir_records_.end()) {
                 // A const object calls the const overload of an overload pair,
                 // which is the choice Sema made for the same call.
@@ -2299,8 +2349,7 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                 // A call the front end resolved to a specific overload uses that
                 // exact function; otherwise the historical name/constness lookup
                 // still owns a lone method and the data-member fallbacks.
-                if (const auto* selection =
-                        sema_.member_call_selection(expression)) {
+                if (selection != nullptr) {
                     method_function = find_method_overload(
                         source_record->second->tag, member.text,
                         selection->is_const, selection->type);
@@ -2315,6 +2364,16 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     if (direct != functions_.end()) {
                         method_function = direct->second;
                     }
+                }
+                if (method_function == nullptr && selection != nullptr) {
+                    // Sema ranked the overload set; a miss here means the
+                    // lowering lost the selected function, which must be
+                    // reported rather than lowered as some other call.
+                    error(expression.location,
+                          "call to member function '" + source_record->second->tag +
+                              "::" + member.text +
+                              "' has no generated definition");
+                    return {};
                 }
             }
             if (method_function && base.value) {
@@ -2449,7 +2508,10 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     (arrow || reference_base) && base.value &&
                     source_record != ir_records_.end() &&
                     method_is_virtual(*source_record->second, member.text)) {
-                    const int slot = virtual_slot(*source_record->second, member.text);
+                    const int slot = virtual_slot_for_method(
+                        *source_record->second, method, member.text,
+                        selection == nullptr ? -1
+                                             : (selection->is_const ? 1 : 0));
                     if (slot >= 0) {
                         const auto byte_type = module_->types().int_type(8);
                         auto* zero = module_->constant_int(int_type(), 0);
@@ -3032,9 +3094,9 @@ bool CIRGen::method_is_virtual(const frontend::RecordInfo& record,
     return false;
 }
 
-std::vector<std::string> CIRGen::virtual_slots(
+std::vector<CIRGen::VirtualSlot> CIRGen::virtual_slots(
     const frontend::RecordInfo& record) const {
-    std::vector<std::string> slots;
+    std::vector<VirtualSlot> slots;
     if (record.base && record.base->record) {
         slots = virtual_slots(*record.base->record);
     }
@@ -3042,32 +3104,69 @@ std::vector<std::string> CIRGen::virtual_slots(
         if (!method.is_virtual) {
             continue;
         }
+        VirtualSlot slot;
         if (method.name.starts_with("~")) {
-            const bool has_destructor =
-                std::any_of(slots.begin(), slots.end(), [](const std::string& slot) {
-                    return slot.starts_with("~");
-                });
-            if (!has_destructor) {
-                slots.push_back(method.name);
-            }
-            continue;
+            // Every class has the one destructor slot; the name differs per class
+            // but the slot identity is the destructor itself.
+            slot.name = "~";
+        } else {
+            slot.name = method.name;
+            slot.is_const = method.is_const;
+            slot.signature = overload_signature_key(method.type);
         }
-        if (std::find(slots.begin(), slots.end(), method.name) == slots.end()) {
-            slots.push_back(method.name);
+        if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
+            slots.push_back(std::move(slot));
         }
     }
     return slots;
 }
 
 int CIRGen::virtual_slot(const frontend::RecordInfo& record,
-                         std::string_view name) const {
+                         const VirtualSlot& slot) const {
     const auto slots = virtual_slots(record);
     for (std::size_t index = 0; index < slots.size(); ++index) {
-        if (slots[index] == name) {
+        if (slots[index] == slot) {
             return static_cast<int>(index);
         }
     }
     return -1;
+}
+
+int CIRGen::virtual_slot_for_method(const frontend::RecordInfo& record,
+                                    ir::Function* method,
+                                    std::string_view name,
+                                    int is_const_mode) const {
+    if (method == nullptr) {
+        return -1;
+    }
+    if (name.starts_with("~")) {
+        return virtual_slot(record, VirtualSlot{"~", false, std::string{}});
+    }
+    const auto ast_type = function_ast_types_.find(method);
+    if (ast_type == function_ast_types_.end() || !ast_type->second) {
+        return -1;
+    }
+    const auto signature = overload_signature_key(ast_type->second);
+    if (is_const_mode >= 0) {
+        return virtual_slot(
+            record, VirtualSlot{std::string(name), is_const_mode == 1, signature});
+    }
+    // A lone virtual member is not split by constness in the method tables, so
+    // its call site does not know the constness the slot carries. The signature
+    // identifies the slot unless the class also declares a const/non-const pair,
+    // which only a ranked call can reach and which passes its answer above.
+    int found = -1;
+    const auto slots = virtual_slots(record);
+    for (std::size_t index = 0; index < slots.size(); ++index) {
+        if (slots[index].name != name || slots[index].signature != signature) {
+            continue;
+        }
+        if (found >= 0) {
+            return -1;
+        }
+        found = static_cast<int>(index);
+    }
+    return found;
 }
 
 // The spelling a scalar's descriptor is keyed and named by. Only the kinds the
@@ -3191,8 +3290,8 @@ ir::GlobalVariable* CIRGen::ensure_vtable(const frontend::RecordInfo& record) {
 }
 
 ir::Function* CIRGen::vtable_slot_implementation(const frontend::RecordInfo& record,
-                                                 std::string_view slot) {
-    const bool destructor_slot = slot.starts_with("~");
+                                                 const VirtualSlot& slot) {
+    const bool destructor_slot = slot.name == "~";
     for (auto* current = &record; current != nullptr;
          current = current->base && current->base->record
                        ? current->base->record.get()
@@ -3206,11 +3305,41 @@ ir::Function* CIRGen::vtable_slot_implementation(const frontend::RecordInfo& rec
         if (methods == class_methods_.end()) {
             continue;
         }
-        const auto found = methods->second.find(std::string(slot));
-        if (found != methods->second.end()) {
-            if (found->second->declaration) {
+        // A name declared once keeps its plain key, an overload set is keyed by
+        // its signature, and a const overload pair adds the constness suffix.
+        // Trying the exact signature key first, then the lone-method key whose
+        // recorded signature still has to match, finds the override a base slot
+        // names and skips a same-name derived function with another signature.
+        std::vector<std::string> keys;
+        keys.push_back(method_key_of(slot.name, slot.is_const));
+        if (slot.is_const) {
+            const auto plain = std::string(slot.name);
+            keys.push_back(plain);
+        }
+        for (const auto& key : keys) {
+            if (const auto exact = methods->second.find(key + "#" + slot.signature);
+                exact != methods->second.end()) {
+                if (exact->second->declaration) {
+                    for (const auto& method : current->methods) {
+                        if (method.name == slot.name && method.is_pure) {
+                            return nullptr;
+                        }
+                    }
+                }
+                return exact->second;
+            }
+            const auto lone = methods->second.find(key);
+            if (lone == methods->second.end()) {
+                continue;
+            }
+            const auto ast_type = function_ast_types_.find(lone->second);
+            if (ast_type == function_ast_types_.end() || !ast_type->second ||
+                overload_signature_key(ast_type->second) != slot.signature) {
+                continue;
+            }
+            if (lone->second->declaration) {
                 for (const auto& method : current->methods) {
-                    if (method.name == slot && method.is_pure) {
+                    if (method.name == slot.name && method.is_pure) {
                         return nullptr;
                     }
                 }
@@ -3218,7 +3347,7 @@ ir::Function* CIRGen::vtable_slot_implementation(const frontend::RecordInfo& rec
             // A declaration may be defined in another translation unit. The
             // vtable references it so the linker resolves the slot; treating it
             // as absent emitted a null slot and made the call jump to zero.
-            return found->second;
+            return lone->second;
         }
         if (destructor_slot) {
             for (const auto& candidate : methods->second) {

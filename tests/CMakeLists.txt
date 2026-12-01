@@ -929,6 +929,24 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # `std::string = "text"` on KR232: the declared operator=(const char*)
+        # is reached and the literal is assigned. libc_full supplies malloc;
+        # far calls because libc_full is larger than rel16 reaches.
+        add_test(NAME krc_run_string_assignment_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_assignment.cpp
+                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_string_assignment_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # An explicit member copy-initialiser copy-constructs the member through
         # the hidden-pointer boundary on KR232; 42 only if every count holds.
         add_test(NAME krc_run_member_copy_initializer_kr232
@@ -3091,6 +3109,30 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_overloads_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # A class-template instance's same-arity member overloads keep their own
+    # signatures, so both are emitted and each call reaches the one it names.
+    add_test(NAME krc_link_class_template_member_overloads
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/class_template_member_overloads.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/class_template_member_overloads_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # Overloaded binary and unary member operators resolve by argument
+    # conversion; `a + b`, `a == b` and `-a` reach the overload they name.
+    add_test(NAME krc_link_overloaded_operator_members
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/overloaded_operator_members.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/overloaded_operator_members_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # An explicit member copy-initialiser calls the member's copy constructor
     # through the hidden-pointer record boundary.
     add_test(NAME krc_link_member_copy_initializer
@@ -3942,6 +3984,60 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_overloads PROPERTIES
             DEPENDS krc_link_member_overloads)
+
+        # A class-template instance's same-arity overloads: 42 only if both were
+        # emitted and every call, inside or outside a member body, reached the
+        # one its argument names.
+        add_test(NAME krc_run_class_template_member_overloads
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/class_template_member_overloads_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_class_template_member_overloads PROPERTIES
+            DEPENDS krc_link_class_template_member_overloads)
+
+        # Overloaded binary and unary operators: 42 only if every expression
+        # reached the overload its operand list names.
+        add_test(NAME krc_run_overloaded_operator_members
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/overloaded_operator_members_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_overloaded_operator_members PROPERTIES
+            DEPENDS krc_link_overloaded_operator_members)
+
+        # Signature-keyed vtable slots: each virtual overload dispatches through
+        # its own slot, and a hiding derived function does not take the inherited
+        # base slot. 42 only if both hold.
+        add_test(NAME krc_run_virtual_overloaded_members
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_overloaded_members_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_virtual_overloaded_members PROPERTIES
+            DEPENDS krc_link_virtual_overloaded_members)
+        add_test(NAME krc_run_virtual_member_hiding
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_member_hiding_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_virtual_member_hiding PROPERTIES
+            DEPENDS krc_link_virtual_member_hiding)
+
+        # `<string> = "text"`: 42 only if the const char* assignment runs and
+        # assigns the literal's bytes.
+        add_test(NAME krc_run_string_assignment
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/string_assignment_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_string_assignment PROPERTIES
+            DEPENDS krc_link_string_assignment)
 
         # The member copy-initialiser: one copy constructor, both destructors.
         add_test(NAME krc_run_member_copy_initializer
@@ -6122,6 +6218,30 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_dispatch_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # A vtable slot is keyed by name and signature: two virtual overloads of one
+    # name are two slots, and dispatch through a base pointer reaches each.
+    add_test(NAME krc_link_virtual_overloaded_members
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_overloaded_members.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_overloaded_members_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A derived same-name function with a different signature hides the base
+    # virtual without overriding it: the inherited slot keeps the base body.
+    add_test(NAME krc_link_virtual_member_hiding
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_member_hiding.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_member_hiding_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     add_test(NAME krc_link_virtual_dtor
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -6770,6 +6890,18 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_string_constructor_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # `<string>` assignment from a literal: the declared operator=(const char*)
+    # is reached through argument-conversion ranking and assigns the text.
+    add_test(NAME krc_link_string_assignment
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_assignment.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_assignment_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_bool
@@ -8083,6 +8215,26 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defaulted_deleted_copy_assignment.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/defaulted_deleted_copy_assignment.kro
                 "-DEXPECT=call to implicitly deleted assignment operator 'DefaultedMove::operator='"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    # A user-declared move assignment deletes the implicit copy assignment
+    # ([class.copy.assign]), the move-assignment half of the rule.
+    add_test(NAME krc_cxx_implicit_deleted_copy_assignment_move_assign
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/implicit_deleted_copy_assignment_move_assign.cpp
+                -DOBJECT=${KRC_TEST_OUTPUT_DIR}/implicit_deleted_copy_assignment_move_assign.kro
+                "-DEXPECT=call to implicitly deleted assignment operator 'MoveAssignOnly::operator='"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+    # A copy assignment defaulted on its first declaration is deleted beside a
+    # user-declared move assignment too, not only beside a move constructor.
+    add_test(NAME krc_cxx_defaulted_deleted_copy_assignment_move_assign
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defaulted_deleted_copy_assignment_move_assign.cpp
+                -DOBJECT=${KRC_TEST_OUTPUT_DIR}/defaulted_deleted_copy_assignment_move_assign.kro
+                "-DEXPECT=call to implicitly deleted assignment operator 'DefaultedCopyMoveAssign::operator='"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # Two same-arity overloads equally good for the argument are ambiguous, so the

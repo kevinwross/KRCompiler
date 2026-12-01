@@ -20,7 +20,7 @@ below.
 | `<functional>` | fourteen function objects: `less`, `greater`, `less_equal`, `greater_equal`, `equal_to`, `not_equal_to`, `plus`, `minus`, `multiplies`, `divides`, `logical_and`, `logical_or`, `logical_not`, `negate` |
 | `<memory>` | `unique_ptr<T>`: move construction and assignment, deleted copy, destructor, `operator*`, `operator->`, `get`, `release`, `reset(pointer = 0)`, `swap`, `explicit operator bool`; `make_unique<T>(args...)` |
 | `<stdexcept>` | `logic_error`, `runtime_error`, `out_of_range`, `invalid_argument`, `length_error`, `overflow_error`, each built from a message |
-| `<string>` | heap-owned byte sequence: default, `const char*`, copy and move construction; copy and move assignment (the `const char*` assignment is unreachable — see below); `c_str`, `data`, `size`, `length`, `empty`, `operator[]`, `clear`, `reserve`; `append(const char*)`, `append(const char*, size_t)`, `append(const string&)`; `operator+=(const char*)`, `operator+=(const string&)`; free `==`, `!=`, `+` |
+| `<string>` | heap-owned byte sequence: default, `const char*`, copy and move construction; copy, move and `const char*` assignment; `c_str`, `data`, `size`, `length`, `empty`, `operator[]`, `clear`, `reserve`; `append(const char*)`, `append(const char*, size_t)`, `append(const string&)`; `operator+=(const char*)`, `operator+=(const string&)`; free `==`, `!=`, `+` |
 | `<tuple>` | `tuple<Ts...>` and `tuple<>` with named access (`.head`/`.tail`, `tuple_size`, `tuple_head`, `tuple_tail`) and `make_tuple` |
 | `<typeinfo>` | `type_info` with `name`, `raw_name`, `operator==`, `operator!=`, `before`, `hash_code`, and `bad_cast` |
 | `<utility>` | `move`, `swap` |
@@ -42,9 +42,13 @@ Two front-end rules decide the shape of these headers:
    / `end()` return `T*`/`const T*`. A class template's constructor overloads do
    work, and default arguments do work.
 
-The copy and move assignment operators are the exception to (1): assignment
-selects them from the operand's value category rather than as ordinary overloads,
-so an `operator=` taking a non-record parameter is not reachable through `a = b`.
+The copy and move assignment operators are selected from the operand's value
+category: an rvalue prefers the move assignment and falls back to the copy
+assignment, and an lvalue selects the copy assignment. A declared `operator=`
+whose parameter is not the class itself is selected by argument conversion like
+any other member, so `string::operator=(const char*)` serves `a = "literal"`.
+When two assignment operators are equally good the assignment is diagnosed
+instead of taking one.
 
 Free functions are keyed by bare name, so a function or function template is never
 overloaded; `tuple_head` and `tuple_tail` are separate names rather than `get<I>`.
@@ -92,25 +96,17 @@ result with repeated `insert`/`push_back` for now.
 
 ## Declared but not reachable
 
-The `<string>` header declares one form that cannot be reached:
+No shipped header has an unreachable declaration. `a = "literal"` calls
+`string::operator=(const char*)`: assignment ranks a declared `operator=` by the
+argument's conversion sequence, preferring the operand's value category between
+the copy and move assignments. `a = other` and `a = std::move(other)` still
+select the copy and move assignment, and the move empties the source, as it does
+for `vector`.
 
-| Declaration | What happens |
-|---|---|
-| `string::operator=(const char*)` | `a = "literal"` reports `error: expression is not an lvalue` and then `store type does not match its pointer` |
-
-Assignment selects the copy or move assignment operator from the operand's value
-category, not an operator taking a non-record parameter, so the `const char*`
-assignment is never selected. `a = std::string(...)`, `a = other_string` and
-`a = std::move(other)` work; the move assignment is selected for an rvalue
-operand and empties the source, as it does for `vector`. A fix is a front-end
-change that resolves assignment operators by their argument list; it lands with
-its own tests.
-
-No other shipped header has an unreachable declaration. The const overload pairs
-in `<array>`, `<vector>` and `<string>` are reachable because constness is part
-of the member selection; constructors are selected by their argument list, so
-the `tuple` constructors work; and the `<string>` `append` and `operator+=`
-overloads are reachable by member overload resolution.
+The const overload pairs in `<array>`, `<vector>` and `<string>` are reachable
+because constness is part of the member selection; constructors are selected by
+their argument list, so the `tuple` constructors work; and the `<string>`
+`append` and `operator+=` overloads are reachable by member overload resolution.
 
 ## Not in the subset
 
@@ -123,8 +119,7 @@ overloads are reachable by member overload resolution.
   `iterator`/`const_iterator`/`size_type` typedefs, the count and range
   constructors, and `operator==`/`operator<`.
 - `string`: `push_back`, `pop_back`, `find`/`rfind`, `substr`, `compare`,
-  `insert`/`erase`, the relational operators other than `==`/`!=`, and the
-  `const char*` assignment recorded above.
+  `insert`/`erase`, and the relational operators other than `==`/`!=`.
 - `tuple`: `get<I>`, `tuple_cat`, `tie`, `apply` (member-function templates and
   function-template overloads are absent).
 

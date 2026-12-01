@@ -158,10 +158,31 @@ private:
                                           ir::GlobalVariable* global);
     void emit_zero_initializer(ir::Value* address, ir::TypePtr type);
     void emit_vtable_init(ir::Value* object, ir::TypePtr type);
-    [[nodiscard]] std::vector<std::string> virtual_slots(
+    // One word of a class's vtable. The member's name and signature identify the
+    // virtual function, so two same-name virtual overloads get two slots and a
+    // derived same-name function with a different signature cannot take the slot
+    // of the base virtual it does not override. The destructor slot is the one
+    // canonical entry named "~" with an empty signature: a class has one
+    // destructor slot whatever its destructor is called.
+    struct VirtualSlot {
+        std::string name;
+        bool is_const = false;
+        std::string signature;
+        bool operator==(const VirtualSlot&) const = default;
+    };
+    [[nodiscard]] std::vector<VirtualSlot> virtual_slots(
         const frontend::RecordInfo& record) const;
     [[nodiscard]] int virtual_slot(const frontend::RecordInfo& record,
-                                   std::string_view name) const;
+                                   const VirtualSlot& slot) const;
+    // The slot a call to `method` dispatches through in `record`'s vtable, or -1
+    // when the selected function is not one of its virtual slots (a same-name
+    // function that hides rather than overrides a base virtual is called
+    // statically). `is_const_mode` is 1 or 0 when Sema chose the overload and
+    // knows its constness, and -1 for a lone method whose key carries none.
+    [[nodiscard]] int virtual_slot_for_method(const frontend::RecordInfo& record,
+                                              ir::Function* method,
+                                              std::string_view name,
+                                              int is_const_mode) const;
     [[nodiscard]] bool method_is_virtual(const frontend::RecordInfo& record,
                                          std::string_view name) const;
 
@@ -613,7 +634,7 @@ private:
     [[nodiscard]] ir::GlobalVariable* ensure_vtable(
         const frontend::RecordInfo& record);
     [[nodiscard]] ir::Function* vtable_slot_implementation(
-        const frontend::RecordInfo& record, std::string_view slot);
+        const frontend::RecordInfo& record, const VirtualSlot& slot);
     void finalize_vtables();
     // `-fno-rtti`'s code-generation half: clear the reserved RTTI word of every
     // vtable (the word stays, so the layout and the vptr offset do not move) and

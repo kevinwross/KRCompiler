@@ -1533,12 +1533,12 @@ void CIRGen::emit_copy_assign(ir::Value* destination, ir::Value* source,
             // implicit member-wise assignment instead of being called deleted.
             //
             // A copy assignment explicitly defaulted on its first declaration is
-            // defined as deleted when the class declares a move constructor
-            // ([class.copy.assign]); it must not be stepped over for the
-            // member-wise lowering. An rvalue selects a declared move assignment
-            // first, so the rule only decides an rvalue that has no move
-            // assignment to select.
-            if (record_declares_move_constructor(*record) &&
+            // defined as deleted when the class declares a move constructor or a
+            // move assignment ([class.copy.assign]); it must not be stepped over
+            // for the member-wise lowering. An rvalue selects a declared move
+            // assignment first, so the rule only decides an rvalue that has no
+            // move assignment to select.
+            if ((record_declares_move_constructor(*record) || move_declared) &&
                 record_declares_defaulted_copy_assignment(*record) &&
                 (reference_mode != 2 || !move_declared)) {
                 error(location, "call to implicitly deleted assignment operator '" +
@@ -5636,15 +5636,30 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
         if (self.value && self.type) {
             const auto record = ir_records_.find(self.type);
             if (record != ir_records_.end() && record->second) {
-                const auto methods = class_methods_.find(record->second->tag);
-                if (methods != class_methods_.end()) {
-                    const auto found = methods->second.find(method_name);
-                    if (found != methods->second.end()) {
-                        auto result = binary_operator_call(
-                            found->second, self, *expression.children[1]);
-                        if (result.value) {
-                            return result;
+                ir::Function* method_function = nullptr;
+                // A call the front end ranked uses the exact overload it chose;
+                // a lone operator keeps the historical name lookup.
+                const auto* const selection =
+                    sema_.member_call_selection(expression);
+                if (selection != nullptr) {
+                    method_function = find_method_overload(
+                        record->second->tag, method_name, selection->is_const,
+                        selection->type);
+                }
+                if (method_function == nullptr) {
+                    const auto methods = class_methods_.find(record->second->tag);
+                    if (methods != class_methods_.end()) {
+                        const auto found = methods->second.find(method_name);
+                        if (found != methods->second.end()) {
+                            method_function = found->second;
                         }
+                    }
+                }
+                if (method_function != nullptr) {
+                    auto result = binary_operator_call(
+                        method_function, self, *expression.children[1]);
+                    if (result.value) {
+                        return result;
                     }
                 }
             }
@@ -5657,10 +5672,20 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
                 local->frontend_type->record) {
                 const auto method_name = "operator" + expression.text;
                 ir::Function* method_function = nullptr;
+                const auto* const selection =
+                    sema_.member_call_selection(expression);
                 for (auto* record = local->frontend_type->record.get(); record != nullptr;
                      record = record->base && record->base->record
                                   ? record->base->record.get()
                                   : nullptr) {
+                    if (selection != nullptr) {
+                        method_function = find_method_overload(
+                            record->tag, method_name, selection->is_const,
+                            selection->type);
+                        if (method_function != nullptr) {
+                            break;
+                        }
+                    }
                     const auto methods = class_methods_.find(record->tag);
                     if (methods == class_methods_.end()) {
                         continue;

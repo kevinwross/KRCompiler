@@ -931,6 +931,12 @@ TypePtr Sema::record_type(const AstNode& specifier, bool is_union) {
             auto result = base_type_from_specifiers(*member->children[0], is_typedef, is_extern,
                                                     is_static);
             auto function_type = build_declarator_type(*member->children[1], result);
+            // Recorded while the bindings are active: this is the instance's
+            // member signature, and code generation re-reads it after they are
+            // gone (ADR 0035, and the same-name overload identity below).
+            if (function_type != nullptr) {
+                declarator_types_.emplace(member->children[1].get(), function_type);
+            }
             if (function_type && function_type->kind == TypeKind::Function) {
                 const auto& labels = member->children[0]->labels;
                 const bool is_virtual =
@@ -1125,6 +1131,13 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
             continue;
         }
         auto type = build_declarator_type(*child, base);
+        // Recorded while the bindings are active, for the same reason a local
+        // declaration records its type (ADR 0035): code generation re-reads a
+        // class-template instance's member declaration and must not resolve a
+        // parameter to the pattern's stub.
+        if (type != nullptr) {
+            declarator_types_.emplace(child, type);
+        }
         const auto name = declarator_name(*child);
         if (name.empty()) {
             continue;
@@ -4082,6 +4095,56 @@ const RecordMethod* Sema::rank_member_overloads(
     return scored[best.front()].method;
 }
 
+TypePtr Sema::resolve_member_operator(const AstNode& expression, TypePtr object,
+                                      std::string_view operator_name,
+                                      const std::vector<TypePtr>& argument_types,
+                                      bool& declared) {
+    declared = false;
+    if (!object || object->kind != TypeKind::Record || !object->record) {
+        return nullptr;
+    }
+    for (const auto* record = object->record.get(); record != nullptr;
+         record = record->base && record->base->record
+                      ? record->base->record.get()
+                      : nullptr) {
+        std::vector<const RecordMethod*> candidates;
+        for (const auto& method : record->methods) {
+            if (method.name == operator_name && method.type &&
+                method.type->kind == TypeKind::Function) {
+                candidates.push_back(&method);
+            }
+        }
+        if (candidates.empty()) {
+            continue;
+        }
+        declared = true;
+        bool ambiguous = false;
+        const RecordMethod* selected = rank_member_overloads(
+            candidates, object->is_const, argument_types, ambiguous);
+        const std::string qualified =
+            record->tag + "::" + std::string(operator_name);
+        if (selected == nullptr) {
+            error(expression.location,
+                  "no matching member function for call to '" + qualified + "'");
+        } else if (ambiguous) {
+            error(expression.location,
+                  "call to member function '" + qualified + "' is ambiguous");
+        } else {
+            if (selected->is_deleted) {
+                error(expression.location,
+                      "use of deleted function '" + qualified + "'");
+            }
+            check_member_access(expression.location, *record,
+                                std::string(operator_name), selected->access);
+            member_call_selections_[&expression] =
+                MemberCallSelection{selected->type, selected->is_const};
+            return selected->type->return_type;
+        }
+        return nullptr;
+    }
+    return nullptr;
+}
+
 bool Sema::analyze_member_call(const AstNode& call, const AstNode& member,
                                TypePtr& result) {
     if (member.children.empty() || !member.children.front() ||
@@ -4403,6 +4466,20 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         if (operation == "delete" || operation == "delete[]") {
             return void_type_;
         }
+        // An overloaded unary operator is a call to a member exactly as a binary
+        // one is: rank the class's own overload set so the argument type (or the
+        // empty prefix argument list) selects one, and record it for lowering.
+        if ((operation == "-" || operation == "!" || operation == "~" ||
+             operation == "++" || operation == "--") &&
+            operand && operand->kind == TypeKind::Record && operand->record) {
+            const auto name = "operator" + operation;
+            bool declared = false;
+            const auto operator_type = resolve_member_operator(
+                expression, operand, name, {}, declared);
+            if (declared) {
+                return operator_type ? operator_type : int_type_;
+            }
+        }
         if (operation == "*") {
             const auto decayed = decay(operand);
             if (decayed && decayed->kind == TypeKind::Pointer && decayed->element) {
@@ -4462,15 +4539,11 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         const auto& operation = expression.text;
         if (left && left->kind == TypeKind::Record && left->record) {
             const auto name = "operator" + operation;
-            for (auto* record = left->record.get(); record != nullptr;
-                 record = record->base && record->base->record
-                              ? record->base->record.get()
-                              : nullptr) {
-                for (const auto& method : record->methods) {
-                    if (method.name == name && method.type) {
-                        return method.type->return_type;
-                    }
-                }
+            bool declared = false;
+            const auto operator_type =
+                resolve_member_operator(expression, left, name, {right}, declared);
+            if (declared) {
+                return operator_type ? operator_type : int_type_;
             }
             if (auto* function = lookup_ordinary(name);
                 function && function->type &&
@@ -4551,45 +4624,90 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         // right operand's type selects one exactly as a member call does.
         if (expression.text != "=" && left && left->kind == TypeKind::Record &&
             left->record) {
-            const auto operator_name = "operator" + expression.text;
-            for (const auto* record = left->record.get(); record != nullptr;
-                 record = record->base && record->base->record
-                              ? record->base->record.get()
-                              : nullptr) {
-                std::vector<const RecordMethod*> operator_candidates;
-                for (const auto& method : record->methods) {
-                    if (method.name == operator_name && method.type) {
-                        operator_candidates.push_back(&method);
+            bool declared = false;
+            (void)resolve_member_operator(expression, left,
+                                          "operator" + expression.text, {right},
+                                          declared);
+        }
+        // A plain record assignment is selected from the operand's value
+        // category by the lowering path, but that never consults a declared
+        // `operator=` whose parameter is not the record itself: `string =
+        // "text"` could not reach `operator=(const char*)`. Rank the class's own
+        // assignment operators the way a member call is ranked, preferring the
+        // operand's value category, and record the choice for lowering; a tie is
+        // ambiguous rather than the first declaration.
+        if (expression.text == "=" && left && left->kind == TypeKind::Record &&
+            left->record && right && expression.children[1]) {
+            std::vector<const RecordMethod*> candidates;
+            for (const auto& method : left->record->methods) {
+                if (method.name == "operator=" && method.type &&
+                    method.type->kind == TypeKind::Function &&
+                    method.type->parameters.size() == 1 &&
+                    method.type->parameters.front()) {
+                    candidates.push_back(&method);
+                }
+            }
+            if (!candidates.empty()) {
+                bool source_is_rvalue = right->is_rvalue_reference;
+                if (expression.children[1]->kind == AstKind::CastExpression &&
+                    expression.children[1]->children.size() > 1 &&
+                    expression.children[1]->children.front()) {
+                    const auto cast_type = analyze_type_name(
+                        *expression.children[1]->children.front());
+                    source_is_rvalue =
+                        cast_type && cast_type->is_rvalue_reference;
+                }
+                int best_score = 0;
+                const RecordMethod* selected = nullptr;
+                bool ambiguous = false;
+                for (const auto* candidate : candidates) {
+                    const auto& parameter = candidate->type->parameters.front();
+                    const auto rank = conversion_rank(right, parameter);
+                    if (!rank) {
+                        continue;
                     }
-                }
-                if (operator_candidates.empty()) {
-                    continue;
-                }
-                if (operator_candidates.size() > 1) {
-                    bool ambiguous = false;
-                    const RecordMethod* selected = rank_member_overloads(
-                        operator_candidates, left->is_const, {right}, ambiguous);
-                    const std::string qualified = record->tag + "::" + operator_name;
-                    if (selected == nullptr) {
-                        error(expression.location,
-                              "no matching member function for call to '" +
-                                  qualified + "'");
-                    } else if (ambiguous) {
-                        error(expression.location, "call to member function '" +
-                                                       qualified +
-                                                       "' is ambiguous");
-                    } else {
-                        if (selected->is_deleted) {
-                            error(expression.location,
-                                  "use of deleted function '" + qualified + "'");
+                    int score = *rank * 10;
+                    if (source_is_rvalue) {
+                        if (parameter->is_rvalue_reference) {
+                            // The operand's value category selects this one.
+                        } else if (parameter->is_reference) {
+                            // An rvalue binds to a const lvalue reference, one
+                            // rank worse than to an rvalue reference.
+                            if (!parameter->element || !parameter->element->is_const) {
+                                continue;
+                            }
+                            score += 1;
+                        } else {
+                            score += 2;
                         }
-                        check_member_access(expression.location, *record,
-                                            operator_name, selected->access);
-                        member_call_selections_[&expression] =
-                            MemberCallSelection{selected->type, selected->is_const};
+                    } else if (parameter->is_reference &&
+                               !parameter->is_rvalue_reference) {
+                        // The operand's value category selects this one.
+                    } else if (!parameter->is_reference) {
+                        score += 1;
+                    } else {
+                        // An rvalue reference cannot bind an lvalue.
+                        continue;
+                    }
+                    if (selected == nullptr || score < best_score) {
+                        selected = candidate;
+                        best_score = score;
+                        ambiguous = false;
+                    } else if (score == best_score) {
+                        ambiguous = true;
                     }
                 }
-                break;
+                if (selected != nullptr && ambiguous) {
+                    error(expression.location,
+                          "call to member function '" + left->record->tag +
+                              "::operator=' is ambiguous");
+                } else if (selected != nullptr && !selected->is_deleted) {
+                    // A deleted assignment is left to the lowering path, which
+                    // owns that rule and names it `call to deleted assignment
+                    // operator`; recording the selection would step over it.
+                    member_call_selections_[&expression] =
+                        MemberCallSelection{selected->type, selected->is_const};
+                }
             }
         }
         if (left && (left->kind == TypeKind::Array || left->kind == TypeKind::Function ||

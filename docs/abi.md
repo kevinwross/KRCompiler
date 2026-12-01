@@ -61,7 +61,7 @@ A function or class template instance is named `<name>__<tag>` for each template
 
 ## Vtables, RTTI, exceptions
 
-- Vtable pointer at object offset 0; RTTI pointer at slot -1; virtual slots in declaration order; complete/deleting destructor slots.
+- Vtable pointer at object offset 0; RTTI pointer at slot -1; virtual slots in declaration order; complete/deleting destructor slots. A slot belongs to one virtual function, identified by its name and parameter signature, so two virtual overloads of one name are two slots and a derived function with a different signature does not take the base virtual's slot. A base class's slots come first in its own declaration order, and a derived class's new virtuals follow.
 - `type_info`: vtable pointer, name pointer, flags.
 - Vtables and typeinfo objects are weak globals, one per class per program, so type identity holds across translation units ([ADR 0025](decisions/0025-rtti-vtable-typeinfo.md)):
   - `_ZTV<Class>` is `[typeinfo, slot 0, slot 1, ...]`. An object's vptr is `_ZTV<Class> + 4`, so slot `k` is `vptr + 4*k` and the RTTI pointer is `vptr - 4` — "slot -1".

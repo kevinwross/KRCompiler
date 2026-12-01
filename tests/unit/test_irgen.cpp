@@ -2756,6 +2756,241 @@ int main() {
     CHECK(generated.had_errors);
 }
 
+TEST_CASE("A class-template instance keeps a same-arity overload's own signature") {
+    const auto generated = generate_cxx(R"SRC(
+template <typename T>
+struct Picker {
+    T stored;
+    int choose(int value) { return value + 1; }
+    int choose(double value) { return static_cast<int>(value * 2); }
+    int forward(double value) { return choose(value); }
+};
+int main() {
+    Picker<int> picker;
+    picker.stored = 0;
+    return picker.choose(1) + picker.choose(21.0) + picker.forward(21.0);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Both overloads keep the instance's own parameter types and are emitted
+    // under their own symbols. Before the substitution matched on the recorded
+    // declaration type, both took the first overload's type, so the second was
+    // never emitted and a call to it lowered to nothing.
+    CHECK(call_to(*generated.module, "Picker__int_choose__i") != nullptr);
+    CHECK(call_to(*generated.module, "Picker__int_choose__d") != nullptr);
+}
+
+TEST_CASE("A virtual overload set has one vtable slot per signature") {
+    const auto generated = generate_cxx(R"SRC(
+struct Dispatch {
+    virtual int select(int value) { return value + 1; }
+    virtual int select(double value) { return static_cast<int>(value * 2); }
+};
+int main() {
+    Dispatch object;
+    Dispatch* pointer = &object;
+    return pointer->select(1) + pointer->select(2.0);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Keying slots by name alone made one null slot for both overloads, and the
+    // call through the vtable jumped to address zero. Each signature owns a slot.
+    CHECK(text.find("@_ZTVDispatch = weak constant [3 x i32] [@_ZTIDispatch, "
+                    "@Dispatch_select__i, @Dispatch_select__d]") != std::string::npos);
+    CHECK(text.find("vfn.ptr") != std::string::npos);
+}
+
+TEST_CASE("A derived same-name non-override does not take the base virtual's slot") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual int select(int value) { return value + 1; }
+};
+struct Derived : Base {
+    int select(double value) { return static_cast<int>(value) * 2; }
+};
+int main() {
+    Derived derived;
+    Base* base = &derived;
+    return base->select(41);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Derived::select(double) hides Base::select(int) for name lookup but is not
+    // an override, so the inherited slot keeps the base body. The name-only slot
+    // finder put Derived's function in the base slot and dispatched with the
+    // wrong signature.
+    CHECK(text.find("@_ZTVDerived = weak constant [2 x i32] [@_ZTIDerived, "
+                    "@Base_select]") != std::string::npos);
+    CHECK(text.find("@_ZTVDerived = weak constant [2 x i32] [@_ZTIDerived, "
+                    "@Derived_select]") == std::string::npos);
+}
+
+TEST_CASE("Overloaded member operators are ranked by argument type") {
+    const auto generated = generate_cxx(R"SRC(
+struct Number {
+    int value;
+    Number() : value(0) {}
+    Number(int start) : value(start) {}
+    Number operator+(const Number& other) const { return Number(value + other.value); }
+    Number operator+(int other) const { return Number(value + other); }
+    int operator-() const { return -value; }
+};
+int main() {
+    Number first(20);
+    Number other(22);
+    return (first + other).value + (first + 1).value + (-first);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The overload a binary or unary expression names is reached by argument
+    // conversion; name-only lookup found no entry for an overload set and fell
+    // through to arithmetic on the record.
+    CHECK(call_to(*generated.module, "Number_op_add__const__rCRNumber") != nullptr);
+    CHECK(call_to(*generated.module, "Number_op_add__const__i") != nullptr);
+    CHECK(call_to(*generated.module, "Number_op_sub") != nullptr);
+}
+
+TEST_CASE("A user-declared move assignment deletes the implicit copy assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct MoveAssignOnly {
+    int value;
+    MoveAssignOnly() : value(0) {}
+    MoveAssignOnly& operator=(MoveAssignOnly&& other) {
+        value = other.value + 1;
+        return *this;
+    }
+};
+int main() {
+    MoveAssignOnly first;
+    MoveAssignOnly second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // [class.copy.assign]: a move assignment suppresses the implicit copy
+    // assignment, so the assignment is ill-formed rather than a field copy.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A defaulted copy assignment is deleted beside a move assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct DefaultedCopyMoveAssign {
+    int value;
+    DefaultedCopyMoveAssign() : value(0) {}
+    DefaultedCopyMoveAssign& operator=(DefaultedCopyMoveAssign&& other) {
+        value = other.value + 1;
+        return *this;
+    }
+    DefaultedCopyMoveAssign& operator=(const DefaultedCopyMoveAssign& other) = default;
+};
+int main() {
+    DefaultedCopyMoveAssign first;
+    DefaultedCopyMoveAssign second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // A copy assignment defaulted on its first declaration is defined as deleted
+    // beside a user-declared move assignment, as it is beside a move constructor.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A string assignment from a literal calls operator=(const char*)") {
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <string>
+int use() {
+    std::string text;
+    text = "hello";
+    return static_cast<int>(text.size());
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Assignment selects copy and move by value category, so the declared
+    // operator=(const char*) used to be unreachable: a literal operand was
+    // handed to the copy assignment's parameter. The ranked operator= names the
+    // const char* overload and the literal is passed to it.
+    std::size_t value_calls = 0;
+    std::size_t lvalue_calls = 0;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() ||
+                    !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* callee = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (callee == nullptr) {
+                    continue;
+                }
+                if (callee->name == "string_op_eq_value") {
+                    ++value_calls;
+                } else if (callee->name == "string_op_eq_lvalue") {
+                    ++lvalue_calls;
+                }
+            }
+        }
+    }
+    CHECK(value_calls == 1);
+    CHECK(lvalue_calls == 0);
+}
+
+TEST_CASE("A virtual call through an inherited member dispatches dynamically") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual int pick(int value) { return value + 1; }
+};
+struct Derived : Base {};
+struct Grand : Derived {
+    int pick(int value) override { return value + 2; }
+};
+int call(Derived& object) { return object.pick(40); }
+int main() {
+    Grand grand;
+    return call(grand);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // `Derived` inherits `pick` rather than declaring it, so the call's selected
+    // function is the inherited clone. The clone carries the declaration type, so
+    // the call names the inherited slot and dispatches to Grand's override; a
+    // clone without it fell back to a static call to the base body.
+    CHECK(text.find("vfn.ptr") != std::string::npos);
+    CHECK(text.find("@_ZTVGrand = weak constant [2 x i32] [@_ZTIGrand, "
+                    "@Grand_pick]") != std::string::npos);
+}
+
 TEST_CASE("The shipped <string> header's overloaded members are reachable") {
     // The header declares three append forms and two operator+= forms with one
     // name each. Member overload resolution makes every one of them callable, and
