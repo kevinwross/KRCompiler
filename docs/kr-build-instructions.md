@@ -187,10 +187,11 @@ Notes that cost time when missed:
 - **krdbg** is the outlier: `windows-msvc` and `linux-wsl`, not
   `windows-msvc-debug`/`linux-gcc-debug`.
 - All Linux presets use Ninja, so `ninja` must exist in the Linux environment.
-- Parallelism follows the **processor count**, in the gates rather than the
-  presets: no preset carries a `jobs` value except `krcompiler`'s test presets,
-  which pin 1 (§8). The gates pass the count to the build; `ctest` runs at the
-  preset's fixed `jobs: 1`.
+- Build parallelism follows the **processor count**, in the gates rather than the
+  presets: no build preset carries a `jobs` value, and the gates pass the count.
+  Test parallelism is a preset setting: `krcompiler`'s six test presets pin
+  `"jobs": 8`, measured on the 32-core host and chosen to leave headroom for the
+  family gate's overlapping rows and the 4-core ARM64 host (§8).
   Two exceptions: the x86_64 Linux rows stay at **eight jobs** because GCC 15 in
   this WSL image intermittently segfaults while garbage-collecting (raised from
   two on 2026-11-26, watching for the ICE to return), and `kr32`'s sanitizer row
@@ -508,7 +509,7 @@ ctest --preset <preset> -N         # list, and count rows
 
 | Repository | Preset in the family gate | Rows asserted |
 |---|---|---|
-| krcompiler | `windows-msvc-debug` / `-release` | 1012 each, including the `krc_tests` row |
+| krcompiler | `windows-msvc-debug` / `-release` | 1229 each, including the `krc_tests` row |
 | kr32 | `windows-msvc-debug` | 43 |
 | kr16 | `windows-ninja-debug` | 62 |
 | kr216 | `windows-msvc-debug` + `-DKR216_BUILD_GUEST_TESTS=ON` | 58 Debug, 11 Release (guest rows are not enabled in the release wave) |
@@ -523,18 +524,29 @@ One row is expected red and is not a row count: `kr216`'s Debug preset runs
 2.5 target. It is a codegen gap recorded in that repository's plan, not a build
 failure; every other row must be green.
 
-- Run **`krcompiler`'s** suite serially. Its test presets pin `"jobs": 1`, and
-  with `"jobs": 4` the executed-image tests failed nondeterministically: four
-  failures across five parallel runs, a different test each time, no diagnostic,
-  and no failure in any serial run of the same build. The mechanism is a shared
-  test-output path: rows write fixed filenames into
-  `build/<preset>/stage/tests`, so two rows on one path remove and rewrite each
-  other's output. The duplicate paths found by the audit are fixed (see the
-  parallel-run trap in `AGENTS.local.md`); the presets stay at `jobs: 1` until the
-  Linux rows are measured at a higher count.
-- Do **not** run two rows' test suites at once. Two `ctest` processes overlap on
-  the same `vm/krc_kr32.exe`, and a single one-in-889 failure appears that passes
-  on re-run. Build rows concurrently if you like; test rows one at a time.
+- **`krcompiler`'s** test presets pin `"jobs": 8`, and every suite was measured
+  at that setting. On the 32-core host on 2026-12-01: `windows-msvc-debug`
+  1229/1229 in 496 s serial, 5/5 green at `-j 8` (87–88 s) and 5/5 at `-j 16`
+  (62 s); `windows-msvc-release` 1229/1229 in 146 s serial, 3/3 at `-j 8` (27 s)
+  and 3/3 at `-j 16` (21 s); the four Linux presets 877/877 each, serial 95 s
+  (gcc-debug), 32 s (gcc-release), 99 s (clang-debug) and 387 s (sanitize), and
+  5/5 green at `-j 8` (17, 6, 18 and 72 s). `-j 16` is also clean here but is not
+  the preset value: the Linux presets also run on the 4-core ARM64 host and the
+  family gate overlaps rows, so 8 is the number with headroom. The setting is
+  safe only because the once-shared output paths are fixed: with `"jobs": 4` the
+  executed-image tests failed nondeterministically (four failures across five
+  runs, a different test each time, no failure serial), because rows wrote fixed
+  filenames into `build/<preset>/stage/tests` and two rows on one path removed and
+  rewrote each other's output. The duplicate-path audit is the guard — see the
+  parallel-run trap in `AGENTS.local.md` — and it must pass again when a row is
+  added.
+- Do **not** run two rows' test suites at once. The presets' `jobs` value bounds
+  the tests *inside* one row; it does not stop two rows' `ctest` processes
+  overlapping, and rows that execute images launch the same `vm/` binaries. A
+  Windows row running while a Linux row's suite ran in the background produced a
+  single one-in-889 executed-test failure that passed on re-run. Build rows
+  concurrently if you like; test rows one at a time. Overlapping rows at any
+  `jobs` value is unmeasured and stays forbidden.
 
 ## 9. Linux x64 under WSL
 

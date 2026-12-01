@@ -72,11 +72,13 @@ foreach ($name in $presets) {
     Step "$name build" { & $cmake --build --preset $name --parallel $jobs }
     if (-not $script:ok) { continue }
     if (-not $SkipTests) {
-        # ctest runs at the preset's `jobs: 1`. Its rows write fixed filenames
-        # into build/<preset>/stage/tests and two rows on one path remove and
-        # rewrite each other's output; the duplicate paths are fixed and audited
-        # (AGENTS.local.md's parallel-run trap), but the presets stay at one until
-        # the Linux rows are measured at a higher count.
+        # ctest runs at the preset's `jobs: 8`, measured on this host and on the
+        # four Linux presets on 2026-12-01. Rows write fixed filenames into
+        # build/<preset>/stage/tests and two rows on one path remove and rewrite
+        # each other's output; the duplicate paths are fixed and audited
+        # (AGENTS.local.md's parallel-run trap), and the audit must pass again when
+        # a row is added. Two rows' suites at once are still forbidden — that is a
+        # cross-row rule, not this setting.
         Step "$name ctest" { & $ctest --preset $name --output-on-failure --no-tests=error }
         if (-not $script:ok) { continue }
         # krc_tests is a binary, not a ctest row.
