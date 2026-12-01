@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -3110,4 +3111,167 @@ int main() {
     // call jumped to address zero.
     CHECK(assembly->find("#__lambda_0") != std::string::npos);
     CHECK(assembly->find("__lambda_0:") != std::string::npos);
+}
+
+namespace {
+
+const krc::ir::GlobalVariable* global_named(const krc::ir::Module& module,
+                                            std::string_view name) {
+    for (const auto& global : module.globals()) {
+        if (global->name == name) {
+            return global.get();
+        }
+    }
+    return nullptr;
+}
+
+std::vector<std::uint8_t> global_image(const krc::ir::GlobalVariable& global) {
+    const auto* data =
+        dynamic_cast<const krc::ir::ConstantDataArray*>(global.initializer);
+    if (data == nullptr) {
+        return {};
+    }
+    return data->bytes;
+}
+
+}  // namespace
+
+TEST_CASE("A floating-point global carries the target-width bit pattern") {
+    // 4.5 is 0x4012000000000000 as binary64 and 2.5 is 0x40200000 as binary32;
+    // -2.5 is the same magnitude with the sign bit set. The object's data must
+    // hold those bytes instead of a zero fill (ADR 0072).
+    const std::string source =
+        "double d = 4.5;\n"
+        "float f = -2.5f;\n"
+        "double z = 0;\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto* d = global_named(*generated.module, "d");
+        REQUIRE(d != nullptr);
+        CHECK(global_image(*d) ==
+              std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x12, 0x40});
+
+        const auto* f = global_named(*generated.module, "f");
+        REQUIRE(f != nullptr);
+        CHECK(global_image(*f) ==
+              std::vector<std::uint8_t>{0, 0, 0x20, 0xC0});
+
+        const auto* z = global_named(*generated.module, "z");
+        REQUIRE(z != nullptr);
+        CHECK(global_image(*z) == std::vector<std::uint8_t>(8, 0));
+    }
+
+    // KR232 has one floating format: `float` is stored as binary64, so 2.5f is
+    // eight bytes and -2.5 the same value with the sign bit set.
+    const auto kr232 = generate_for(
+        "float f = 2.5f;\n"
+        "double d = -2.5;\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(kr232.module);
+    CHECK(kr232.verifier_error.empty());
+    const auto* f = global_named(*kr232.module, "f");
+    REQUIRE(f != nullptr);
+    CHECK(global_image(*f) ==
+          std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x04, 0x40});
+    const auto* d = global_named(*kr232.module, "d");
+    REQUIRE(d != nullptr);
+    CHECK(global_image(*d) ==
+          std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x04, 0xC0});
+}
+
+TEST_CASE("A floating aggregate and array are byte images with their padding") {
+    // `struct { float a; double b; }` lays `b` out at offset 8 on KR32, so the
+    // image's four padding bytes stay zero. `{-1.5f, 2.5f}` is two binary32
+    // words.
+    const auto generated = generate(
+        "struct Pair { float a; double b; };\n"
+        "struct Pair pair = { 2.5f, 4.5 };\n"
+        "float arr[2] = { -1.5f, 2.5f };\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto* pair = global_named(*generated.module, "pair");
+    REQUIRE(pair != nullptr);
+    CHECK(global_image(*pair) ==
+          std::vector<std::uint8_t>{0, 0, 0x20, 0x40, 0, 0, 0, 0,
+                                    0, 0, 0, 0, 0, 0, 0x12, 0x40});
+
+    const auto* arr = global_named(*generated.module, "arr");
+    REQUIRE(arr != nullptr);
+    CHECK(global_image(*arr) ==
+          std::vector<std::uint8_t>{0, 0, 0xC0, 0xBF, 0, 0, 0x20, 0x40});
+}
+
+TEST_CASE("A block-scope static floating initialiser is data, not a guarded store") {
+    const auto generated = generate(
+        "int f(void) {\n"
+        "    static double d = 4.5;\n"
+        "    return (int)d;\n"
+        "}\n"
+        "int main(void) { return f(); }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto* d = global_named(*generated.module, "__static_0_d");
+    REQUIRE(d != nullptr);
+    CHECK(global_image(*d) ==
+          std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x12, 0x40});
+}
+
+TEST_CASE("A non-constant floating global keeps the run-time store") {
+    const auto generated = generate(
+        "double get(void);\n"
+        "double runtime_value = get();\n"
+        "int main(void) { return 0; }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto* value = global_named(*generated.module, "runtime_value");
+    REQUIRE(value != nullptr);
+    CHECK(value->initializer == nullptr);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto begin = text.find("define internal void @__krc_init_globals");
+    REQUIRE(begin != std::string::npos);
+    const auto end = text.find("\n}", begin);
+    REQUIRE(end != std::string::npos);
+    CHECK(text.substr(begin, end - begin).find("store f64") != std::string::npos);
+}
+
+TEST_CASE("A file-scope direct-initialisation calls the matching constructor") {
+    // A class with both a default and a value constructor: `S by_value(5);` and
+    // `S braced{7};` must call the value constructor, while a bare declaration
+    // still calls the default one. Selecting by argument count is what the
+    // default-construction path used to skip.
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(1) {}
+    S(int v) : value(v) {}
+};
+S by_default;
+S by_value(5);
+S braced{ 7 };
+int main() { return by_value.value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("call void @S_ctor_1_value(ptr<%S> @by_value, i32 5)") !=
+          std::string::npos);
+    CHECK(text.find("call void @S_ctor_1_value(ptr<%S> @braced, i32 7)") !=
+          std::string::npos);
+    CHECK(text.find("call void @S_ctor_0_value(ptr<%S> @by_default)") !=
+          std::string::npos);
+    CHECK(text.find("call void @S_ctor_0_value(ptr<%S> @by_value") ==
+          std::string::npos);
 }

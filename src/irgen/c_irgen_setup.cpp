@@ -2855,6 +2855,28 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
             return;
         }
     }
+    // A file-scope direct-initialisation with an argument list — `S valued(5);`
+    // or `S valued{5};` — selects the constructor that matches those arguments,
+    // exactly as a block-scope declaration does. The default-construction branch
+    // below caught every class with any constructor and ignored the initialiser,
+    // so a class with both a default and a value constructor default-constructed
+    // the global instead of calling the value one. The argument nodes are kept
+    // and lowered later, when the selected constructor's parameter types are
+    // known.
+    if (type->kind == ir::TypeKind::Struct && frontend_type->record &&
+        initializer &&
+        initializer->kind == frontend::AstKind::ExpressionStatement) {
+        GlobalCtorInfo info;
+        info.global = global;
+        info.record = frontend_type->record.get();
+        for (const auto& argument : initializer->children) {
+            info.arguments.push_back(argument.get());
+        }
+        if (select_constructor(info.record->tag, info.arguments.size())) {
+            global_ctors_.push_back(std::move(info));
+            return;
+        }
+    }
     if (type->kind == ir::TypeKind::Struct && frontend_type->record) {
         bool has_destructor = false;
         for (auto* current = frontend_type->record.get(); current != nullptr;
@@ -2950,6 +2972,22 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
         global_initializers_.push_back({global, initializer});
         return;
     }
+    // A floating-point scalar global is data, not a zero fill plus a run-time
+    // store: the object carries the target-width IEEE bit pattern (ADR 0072).
+    // The value may be a literal, a signed or unsigned literal, an integer
+    // constant converted to the type, or a cast of one. A non-constant
+    // initializer keeps the run-time store in `__krc_init_globals`, and a
+    // non-constant block-scope static keeps its guarded store.
+    if (initializer && ir::is_float(type)) {
+        std::vector<std::uint8_t> image(ir_size_of(type), 0);
+        if (fold_constant_initializer(*initializer, type, 0, image)) {
+            global->initializer =
+                module_->constant_data_array(type, std::move(image));
+            return;
+        }
+        global_initializers_.push_back({global, initializer});
+        return;
+    }
     switch (initializer->kind) {
     case frontend::AstKind::IntegerLiteral: {
         long long value = 0;
@@ -2959,10 +2997,9 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
         break;
     }
     case frontend::AstKind::FloatLiteral: {
-        if (ir::is_float(type)) {
-            global->initializer =
-                module_->constant_float(type, std::stod(initializer->text));
-        }
+        // A floating-typed global was handled above. For an integer-typed one
+        // the literal is still not folded (a converted constant would truncate),
+        // so it keeps the zero fill it had.
         break;
     }
     default: {

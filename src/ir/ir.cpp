@@ -38,6 +38,101 @@ std::string signed_constant(const ConstantInt& constant) {
     return std::to_string(static_cast<std::uint64_t>(constant.value));
 }
 
+// The byte layout a ConstantDataArray's type has in the data section. A data
+// array is the object image of its type (ADR 0072), so the verifier needs the
+// same size and alignment rules the backends lay data out with: a scalar takes
+// its width, a pointer the module's pointer width, an array its element size
+// times its count, and a record its fields with each one rounded to its own
+// alignment and the whole object rounded to the strictest field alignment.
+std::uint64_t storage_alignment(TypePtr type, std::uint32_t pointer_bits) {
+    if (!type) {
+        return 1;
+    }
+    switch (type->kind) {
+    case TypeKind::Integer:
+    case TypeKind::Float:
+        return std::max<std::uint64_t>(1, (type->bits + 7) / 8);
+    case TypeKind::Pointer:
+        return std::max<std::uint64_t>(1, pointer_bits / 8);
+    case TypeKind::Array:
+        return storage_alignment(type->element, pointer_bits);
+    case TypeKind::Struct:
+    case TypeKind::Union: {
+        std::uint64_t alignment = 1;
+        for (const auto& field : type->fields) {
+            alignment = std::max(alignment, storage_alignment(field, pointer_bits));
+        }
+        return alignment;
+    }
+    case TypeKind::Void:
+    case TypeKind::Function:
+        return 1;
+    }
+    return 1;
+}
+
+std::uint64_t storage_bytes(TypePtr type, std::uint32_t pointer_bits) {
+    if (!type) {
+        return 0;
+    }
+    switch (type->kind) {
+    case TypeKind::Integer:
+    case TypeKind::Float:
+        return type->bits == 0 ? 0 : type->bits / 8;
+    case TypeKind::Pointer:
+        return pointer_bits / 8;
+    case TypeKind::Array:
+        return type->count * storage_bytes(type->element, pointer_bits);
+    case TypeKind::Struct: {
+        std::uint64_t size = 0;
+        std::uint64_t alignment = 1;
+        for (const auto& field : type->fields) {
+            const auto field_alignment = storage_alignment(field, pointer_bits);
+            alignment = std::max(alignment, field_alignment);
+            size = (size + field_alignment - 1) / field_alignment * field_alignment;
+            size += storage_bytes(field, pointer_bits);
+        }
+        return (size + alignment - 1) / alignment * alignment;
+    }
+    case TypeKind::Union: {
+        std::uint64_t size = 0;
+        for (const auto& field : type->fields) {
+            size = std::max(size, storage_bytes(field, pointer_bits));
+        }
+        return size;
+    }
+    case TypeKind::Void:
+    case TypeKind::Function:
+        return 0;
+    }
+    return 0;
+}
+
+// A data array holds bytes, not relocated words, so a type that names a pointer
+// anywhere in it cannot be its image: the pointer would need a relocation the
+// container has no way to record from a byte array.
+bool contains_pointer(TypePtr type) {
+    if (!type) {
+        return false;
+    }
+    switch (type->kind) {
+    case TypeKind::Pointer:
+        return true;
+    case TypeKind::Array:
+        return contains_pointer(type->element);
+    case TypeKind::Struct:
+    case TypeKind::Union:
+        return std::any_of(type->fields.begin(), type->fields.end(),
+                           [](const TypePtr& field) { return contains_pointer(field); });
+    case TypeKind::Integer:
+    case TypeKind::Float:
+    case TypeKind::Void:
+    case TypeKind::Function:
+        return false;
+    }
+    return false;
+}
+
 void print_value_raw(std::ostream& out, const Value* value);
 
 void print_value(std::ostream& out, const Value* value) {
@@ -1492,16 +1587,18 @@ bool Verifier::verify(const Module& module, std::string& error) const {
             return fail("floating constant has a non-floating type");
         }
         if (constant->kind == ValueKind::ConstantDataArray) {
+            // A data array is the target-width byte image of its own type
+            // (ADR 0072): a string literal's `[N x i8]`, a floating scalar, or a
+            // record whose constants are data. The bytes must fill exactly one
+            // object of that type, and the type must hold no pointer, because a
+            // pointer in a byte image needs a relocation a data array cannot
+            // carry.
             const auto& data = *static_cast<const ConstantDataArray*>(constant.get());
-            const bool integer_elements =
-                constant->type && constant->type->element &&
-                is_integer(constant->type->element);
-            const auto element_bytes =
-                integer_elements ? constant->type->element->bits / 8 : 0;
-            if (!constant->type || constant->type->kind != TypeKind::Array ||
-                !integer_elements || element_bytes == 0 ||
-                data.bytes.size() !=
-                    constant->type->count * element_bytes) {
+            const auto pointer_bits =
+                target::get_target(module.target()).pointer_bits;
+            const auto expected = storage_bytes(constant->type, pointer_bits);
+            if (expected == 0 || data.bytes.size() != expected ||
+                contains_pointer(constant->type)) {
                 return fail("data-array constant has an invalid type or length");
             }
         }

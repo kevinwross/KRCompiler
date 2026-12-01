@@ -984,6 +984,39 @@ if(TARGET krc)
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # A file-scope direct-initialisation with an argument calls the
+        # constructor that matches it: `S by_value(5)` runs `S(int)`, and
+        # `S braced{7}` does the same. The counters in the fixture fail the row
+        # if the default constructor ran instead.
+        add_test(NAME krc_run_global_value_initializer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_value_initializer.cpp
+                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_value_initializer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # A floating-point global is data in the object, not a zero fill plus a
+        # run-time store: the probe translation unit defines no `main`, so its
+        # globals are never initialised at run time. KR232 stores `float` as
+        # binary64, which the cast-to-int assertions cover without assuming a
+        # width.
+        add_test(NAME krc_run_global_float_initializer_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer.c
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer_data.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_float_initializer_kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The ADR 0068 dated amendment's indirect paths, now exercised on KR232
         # too: deleting through the vtable's destructor slot runs the derived
         # destructor, and a no-capture lambda called through its function pointer
@@ -1466,7 +1499,10 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         # asserted `%d` lines are the results of fpext/fptrunc/fptosi on values
         # the optimiser forwarded as constants, so a wrong conversion prints a
         # wrong number while the program still exits 0. The `%f` line is not
-        # asserted: this target's libc printf has no floating conversion.
+        # asserted: this target's libc printf has no floating conversion. The
+        # global line is asserted too: `global_double = 4.5` is data in the
+        # object, so the squared value converts to 20 rather than reading a zero
+        # fill (ADR 0072).
         add_test(NAME krc_run_corpus_kr216_floats
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -1476,7 +1512,25 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/floats.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_corpus_kr216_floats
                     -DEXPECT_EXIT=0
-                    "-DEXPECT_TRANSCRIPT=float 2.5 squared = 6;double 3.25 squared = 10;2.5 + 3.25 = 5;3 + 2.5 + 1.25 = 6;comparisons: ok"
+                    "-DEXPECT_TRANSCRIPT=float 2.5 squared = 6;double 3.25 squared = 10;2.5 + 3.25 = 5;3 + 2.5 + 1.25 = 6;global 4.5 squared = 20;comparisons: ok"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # A floating-point global carries its IEEE bit pattern in the object's
+        # data: the probe translation unit defines no `main`, so nothing in it
+        # runs a global initialiser and every value can only come from the data
+        # section. Scalars, negative and zero values, an array and records are
+        # asserted by converting to int (float is binary32 here, binary64 for
+        # `double`).
+        add_test(NAME krc_run_kr216_global_float_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer.c
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer_data.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_float_initializer
+                    -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
@@ -3011,6 +3065,34 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_copy_initializer_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # A file-scope direct-initialisation with an argument calls the constructor
+    # that matches it: `S by_value(5)` runs `S(int)`, `S braced{7}` the same, and
+    # the copy-initialisation and default and aggregate shapes still work.
+    add_test(NAME krc_link_global_value_initializer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_value_initializer.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_value_initializer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # A floating-point global carries its IEEE bit pattern in the object's data
+    # section. The probe translation unit defines no `main`, so nothing in it
+    # runs a global initialiser; every value the fixture asserts can only come
+    # from the data (ADR 0072).
+    add_test(NAME krc_link_global_float_initializer
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer.c
+                -DEXTRA_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer_data.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_float_initializer_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # ADR 0068 dated amendment: a destructor reached through its virtual slot
     # and a copy construction inside a lambda body reached through its function
     # pointer are both non-throwing and terminate.
@@ -3812,6 +3894,29 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_global_copy_initializer PROPERTIES
             DEPENDS krc_link_global_copy_initializer)
+
+        # A file-scope direct-initialisation with an argument runs the matching
+        # constructor: the counters fail the row if the default one ran instead.
+        add_test(NAME krc_run_global_value_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_value_initializer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_global_value_initializer PROPERTIES
+            DEPENDS krc_link_global_value_initializer)
+
+        # A floating-point global's value is in the object's data section: the
+        # probe translation unit defines no `main`, so it never runs a global
+        # initialiser and only the data can make the assertions pass.
+        add_test(NAME krc_run_global_float_initializer
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_float_initializer_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_global_float_initializer PROPERTIES
+            DEPENDS krc_link_global_float_initializer)
 
         # ADR 0066 copy detection: 42 only if the caller copy, the nested copy,
         # the untouched source and the once-destroyed callee object all hold.

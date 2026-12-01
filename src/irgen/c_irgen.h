@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -123,7 +124,27 @@ private:
     void emit_compound(const frontend::AstNode& compound);
     void emit_initializer(const frontend::AstNode& initializer, ir::Value* address,
                           ir::TypePtr type, bool is_volatile = false);
-    // Builds a constant initializer for a global array whose elements are all
+    // Whether a value of `type` has a floating-point scalar anywhere in it: the
+    // scalar itself, an array element, or a record member. Such a constant
+    // initializer is emitted as a target-width byte image rather than being
+    // zero-filled and written by a run-time store (ADR 0072).
+    [[nodiscard]] bool type_holds_float(ir::TypePtr type) const;
+    // Evaluates a compile-time floating-point expression: a floating literal
+    // (with its `f`/`l` suffix), an integer or character constant converted to
+    // the floating type, a unary `+`/`-`, or a cast of one of those. Null when
+    // the expression is not a floating constant, which leaves the initializer on
+    // the run-time path.
+    [[nodiscard]] std::optional<double> evaluate_float_constant(
+        const frontend::AstNode& expression);
+    // Writes `initializer` into `bytes` as the data-section image of `type` at
+    // `offset`. Answers false when any part of the initializer is not a
+    // compile-time constant, or when the shape is one the image builder does not
+    // cover (a record with a base subobject or a member default initializer), so
+    // the caller keeps the existing run-time store.
+    [[nodiscard]] bool fold_constant_initializer(
+        const frontend::AstNode& initializer, ir::TypePtr type,
+        std::uint64_t offset, std::vector<std::uint8_t>& bytes);
+    // Builds a constant initializer for a global whose elements are all
     // literals or string literals, so no runtime __krc_init_globals is needed.
     bool emit_constant_global_initializer(const frontend::AstNode& initializer,
                                           ir::GlobalVariable* global);

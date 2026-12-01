@@ -4,8 +4,11 @@
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -31,6 +34,32 @@ std::string skipped_scope_name(const std::string& recorded) {
 // The spelling of a classified destructor, for the same diagnostic.
 std::string destructor_scope_name(const ir::Function& destructor) {
     return destructor.debug_name.empty() ? destructor.name : destructor.debug_name;
+}
+
+// Whether a front-end type kind is an integer type for the purpose of reading a
+// cast constant: a cast to one of these truncates, so its value is not the
+// floating operand's value.
+bool is_integer_type_kind(frontend::TypeKind kind) {
+    switch (kind) {
+    case frontend::TypeKind::Bool:
+    case frontend::TypeKind::Char:
+    case frontend::TypeKind::Short:
+    case frontend::TypeKind::Int:
+    case frontend::TypeKind::Long:
+    case frontend::TypeKind::LongLong:
+    case frontend::TypeKind::Enum:
+        return true;
+    case frontend::TypeKind::Void:
+    case frontend::TypeKind::Float:
+    case frontend::TypeKind::Double:
+    case frontend::TypeKind::LongDouble:
+    case frontend::TypeKind::Pointer:
+    case frontend::TypeKind::Array:
+    case frontend::TypeKind::Function:
+    case frontend::TypeKind::Record:
+        return false;
+    }
+    return false;
 }
 
 }  // namespace
@@ -2391,8 +2420,26 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             auto* global = module_->add_global(
                 "__static_" + std::to_string(id) + "_" + name, type, false, 0);
             bool initialized_at_runtime = false;
+            // A block-scope static whose type holds a floating-point scalar takes
+            // the same byte-image path as a file-scope one (ADR 0072): the object
+            // carries the target-width IEEE bit pattern and no guard or run-time
+            // store is needed. An initializer with a non-constant part falls
+            // through to the guarded store below, which also covers a floating
+            // static whose initializer is not a constant at all.
+            bool initialized_by_data = false;
+            if (init->children.size() > 1 && init->children[1] &&
+                type_holds_float(type)) {
+                std::vector<std::uint8_t> image(ir_size_of(type), 0);
+                if (fold_constant_initializer(*init->children[1], type, 0,
+                                              image)) {
+                    global->initializer = module_->constant_data_array(
+                        type, std::move(image));
+                    initialized_by_data = true;
+                }
+            }
             const bool aggregate_initializer =
-                init->children.size() > 1 && init->children[1] &&
+                !initialized_by_data && init->children.size() > 1 &&
+                init->children[1] &&
                 ((type->kind == ir::TypeKind::Array &&
                   (init->children[1]->kind ==
                        frontend::AstKind::InitializerList ||
@@ -2429,14 +2476,16 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 emit_branch(end_block);
                 builder_.set_insert_point(end_block);
             }
-            if (init->children.size() > 1 && init->children[1]) {
+            if (!initialized_by_data && init->children.size() > 1 &&
+                init->children[1]) {
                 long long constant = 0;
                 if ((ir::is_integer(type) || ir::is_pointer(type)) &&
                     sema_.evaluate_constant_expression(*init->children[1],
                                                        constant)) {
                     global->initializer =
                         module_->constant_int(type, constant);
-                } else if (ir::is_integer(type) || ir::is_pointer(type)) {
+                } else if (ir::is_integer(type) || ir::is_pointer(type) ||
+                           ir::is_float(type)) {
                     initialized_at_runtime = true;
                     auto* guard = module_->add_global(
                         "__static_guard_" + std::to_string(id), module_->types().int_type(8),
@@ -2467,7 +2516,7 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 }
             }
             static_cast<void>(initialized_at_runtime);
-            if (type->kind == ir::TypeKind::Struct) {
+            if (!initialized_by_data && type->kind == ir::TypeKind::Struct) {
                 const auto record = ir_records_.find(type);
                 if (record != ir_records_.end() && record->second) {
                     std::vector<const frontend::AstNode*> argument_nodes;
@@ -3346,10 +3395,374 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
     }
 }
 
+bool CIRGen::type_holds_float(ir::TypePtr type) const {
+    if (!type) {
+        return false;
+    }
+    switch (type->kind) {
+    case ir::TypeKind::Float:
+        return true;
+    case ir::TypeKind::Array:
+        return type_holds_float(type->element);
+    case ir::TypeKind::Struct:
+    case ir::TypeKind::Union:
+        return std::any_of(type->fields.begin(), type->fields.end(),
+                           [this](const ir::TypePtr& field) {
+                               return type_holds_float(field);
+                           });
+    case ir::TypeKind::Integer:
+    case ir::TypeKind::Pointer:
+    case ir::TypeKind::Void:
+    case ir::TypeKind::Function:
+        return false;
+    }
+    return false;
+}
+
+std::optional<double> CIRGen::evaluate_float_constant(
+    const frontend::AstNode& expression) {
+    switch (expression.kind) {
+    case frontend::AstKind::FloatLiteral: {
+        // The lexer keeps the source spelling, including a `f`/`l` suffix that
+        // `std::stod` does not consume, so the suffix is removed first.
+        std::string text = expression.text;
+        if (!text.empty()) {
+            const char last = text.back();
+            if (last == 'f' || last == 'F' || last == 'l' || last == 'L') {
+                text.pop_back();
+            }
+        }
+        try {
+            std::size_t consumed = 0;
+            const double value = std::stod(text, &consumed);
+            if (consumed == 0) {
+                return std::nullopt;
+            }
+            return value;
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }
+    case frontend::AstKind::IntegerLiteral:
+    case frontend::AstKind::CharLiteral: {
+        long long value = 0;
+        if (!sema_.evaluate_constant_expression(expression, value)) {
+            return std::nullopt;
+        }
+        return static_cast<double>(value);
+    }
+    case frontend::AstKind::UnaryExpression: {
+        if (expression.children.empty() || !expression.children.front()) {
+            return std::nullopt;
+        }
+        if (expression.text == "+") {
+            return evaluate_float_constant(*expression.children.front());
+        }
+        if (expression.text != "-") {
+            return std::nullopt;
+        }
+        const auto value =
+            evaluate_float_constant(*expression.children.front());
+        if (!value) {
+            return std::nullopt;
+        }
+        // Negating the double bits keeps -0.0 distinct from 0.0, which the
+        // target stores as different words.
+        return -*value;
+    }
+    case frontend::AstKind::CastExpression: {
+        if (expression.children.size() < 2 || !expression.children.back()) {
+            return std::nullopt;
+        }
+        const auto cast_type = sema_.cached_expression_type(expression);
+        if (cast_type && is_integer_type_kind(cast_type->kind)) {
+            long long value = 0;
+            if (!sema_.evaluate_constant_expression(expression, value)) {
+                return std::nullopt;
+            }
+            return static_cast<double>(value);
+        }
+        const auto value =
+            evaluate_float_constant(*expression.children.back());
+        if (!value) {
+            return std::nullopt;
+        }
+        // A cast to the narrower floating type rounds at the cast width before
+        // the value is widened again by the enclosing initializer.
+        if (cast_type && cast_type->kind == frontend::TypeKind::Float &&
+            profile_.float_bits == 32) {
+            return static_cast<double>(static_cast<float>(*value));
+        }
+        return value;
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
+namespace {
+
+// Writes one scalar's bytes into an object image. Every target profile is
+// little-endian; the branch keeps the image rule honest if one is not, rather
+// than baking the current profiles into the writer.
+void write_image_bytes(std::vector<std::uint8_t>& bytes, std::uint64_t offset,
+                       std::uint64_t value, std::uint32_t width,
+                       bool little_endian) {
+    for (std::uint32_t index = 0; index < width; ++index) {
+        const auto byte = static_cast<std::uint8_t>((value >> (index * 8)) & 0xFF);
+        const auto position = little_endian ? index : width - 1 - index;
+        bytes[offset + position] = byte;
+    }
+}
+
+}  // namespace
+
+bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
+                                       ir::TypePtr type, std::uint64_t offset,
+                                       std::vector<std::uint8_t>& bytes) {
+    if (!type) {
+        return false;
+    }
+    const frontend::AstNode* node = &initializer;
+    if (node->kind == frontend::AstKind::CompoundLiteral &&
+        node->children.size() > 1 && node->children[1]) {
+        node = node->children[1].get();
+    }
+    const bool little_endian =
+        profile_.endianness == target::Endianness::Little;
+    switch (type->kind) {
+    case ir::TypeKind::Float: {
+        const auto value = evaluate_float_constant(*node);
+        if (!value) {
+            return false;
+        }
+        if (type->bits == 64) {
+            std::uint64_t raw = 0;
+            static_assert(sizeof raw == sizeof(double));
+            std::memcpy(&raw, &*value, sizeof raw);
+            write_image_bytes(bytes, offset, raw, 8, little_endian);
+            return true;
+        }
+        if (type->bits == 32) {
+            const float narrowed = static_cast<float>(*value);
+            std::uint32_t raw = 0;
+            std::memcpy(&raw, &narrowed, sizeof raw);
+            write_image_bytes(bytes, offset, raw, 4, little_endian);
+            return true;
+        }
+        return false;
+    }
+    case ir::TypeKind::Integer: {
+        long long value = 0;
+        if (!sema_.evaluate_constant_expression(*node, value)) {
+            return false;
+        }
+        if (type->bits == 0 || type->bits % 8 != 0) {
+            return false;
+        }
+        write_image_bytes(bytes, offset, static_cast<std::uint64_t>(value),
+                         type->bits / 8, little_endian);
+        return true;
+    }
+    case ir::TypeKind::Pointer: {
+        // Only the null pointer is a data image: any other address needs a
+        // relocation, which the address-array form carries and a byte image
+        // cannot.
+        long long value = 0;
+        return sema_.evaluate_constant_expression(*node, value) && value == 0;
+    }
+    case ir::TypeKind::Array: {
+        if (node->kind == frontend::AstKind::StringLiteral &&
+            ir::is_integer(type->element) && type->element->bits == 8) {
+            const auto text = decode_string(node->text);
+            const auto stride = ir_size_of(type->element);
+            for (std::size_t index = 0; index < type->count; ++index) {
+                bytes[offset + index * stride] =
+                    index < text.size()
+                        ? static_cast<std::uint8_t>(text[index])
+                        : 0;
+            }
+            return true;
+        }
+        if (node->kind != frontend::AstKind::InitializerList) {
+            return false;
+        }
+        const auto stride = ir_size_of(type->element);
+        std::size_t positional = 0;
+        for (const auto& element : node->children) {
+            if (!element) {
+                continue;
+            }
+            std::size_t index = positional;
+            const frontend::AstNode* value = element.get();
+            if (element->kind == frontend::AstKind::DesignatedInitializer) {
+                if (element->children.size() != 2) {
+                    return false;
+                }
+                long long constant = 0;
+                if (sema_.evaluate_constant_expression(*element->children.front(),
+                                                       constant) &&
+                    constant >= 0) {
+                    index = static_cast<std::size_t>(constant);
+                }
+                value = element->children.back().get();
+            }
+            ++positional;
+            if (!value) {
+                continue;
+            }
+            if (index < type->count &&
+                !fold_constant_initializer(*value, type->element,
+                                           offset + index * stride, bytes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case ir::TypeKind::Union: {
+        if (node->kind != frontend::AstKind::InitializerList) {
+            return false;
+        }
+        const auto found = ir_records_.find(type);
+        if (found == ir_records_.end() || !found->second) {
+            return false;
+        }
+        const frontend::RecordInfo& record = *found->second;
+        if (record.members.size() != type->fields.size()) {
+            return false;
+        }
+        // A union initialises one member, and every member starts at the union's
+        // own offset, which is also the whole object; the rest stays zero.
+        std::size_t index = 0;
+        const frontend::AstNode* value = nullptr;
+        if (!node->children.empty() && node->children.front()) {
+            const auto& element = *node->children.front();
+            value = &element;
+            if (element.kind == frontend::AstKind::DesignatedInitializer) {
+                if (element.children.size() != 2 ||
+                    element.children.front()->kind !=
+                        frontend::AstKind::Identifier) {
+                    return false;
+                }
+                for (std::size_t member = 0; member < record.members.size();
+                     ++member) {
+                    if (record.members[member].name ==
+                        element.children.front()->text) {
+                        index = member;
+                        break;
+                    }
+                }
+                value = element.children.back().get();
+            }
+        }
+        if (value == nullptr) {
+            // `union U object = {};` is an all-zero image, like a struct's.
+            return true;
+        }
+        if (index >= type->fields.size()) {
+            return false;
+        }
+        return fold_constant_initializer(*value, type->fields[index], offset,
+                                         bytes);
+    }
+    case ir::TypeKind::Struct: {
+        if (node->kind != frontend::AstKind::InitializerList) {
+            return false;
+        }
+        const auto found = ir_records_.find(type);
+        if (found == ir_records_.end() || !found->second) {
+            return false;
+        }
+        const frontend::RecordInfo& record = *found->second;
+        // A base subobject puts fields in front of the members, and a member
+        // default initialiser is written by the constructor path this image
+        // would bypass; both keep the run-time lowering.
+        if (record.base || record.members.size() != type->fields.size()) {
+            return false;
+        }
+        for (const auto& member : record.members) {
+            if (member.default_initializer) {
+                return false;
+            }
+        }
+        // The same layout `ir_size_of` reports: a field is rounded to its own
+        // alignment and the offsets are cumulative.
+        std::vector<std::uint64_t> field_offsets(type->fields.size(), 0);
+        std::uint64_t position = 0;
+        for (std::size_t index = 0; index < type->fields.size(); ++index) {
+            const auto field_alignment = ir_align_of(type->fields[index]);
+            position = (position + field_alignment - 1) / field_alignment *
+                       field_alignment;
+            field_offsets[index] = position;
+            position += ir_size_of(type->fields[index]);
+        }
+        const auto member_index = [&](std::string_view name) -> std::size_t {
+            for (std::size_t index = 0; index < record.members.size(); ++index) {
+                if (record.members[index].name == name) {
+                    return index;
+                }
+            }
+            return record.members.size();
+        };
+        std::size_t positional = 0;
+        for (const auto& element : node->children) {
+            if (!element) {
+                continue;
+            }
+            std::size_t index = positional;
+            const frontend::AstNode* value = element.get();
+            if (element->kind == frontend::AstKind::DesignatedInitializer) {
+                if (element->children.size() != 2 ||
+                    element->children.front()->kind !=
+                        frontend::AstKind::Identifier) {
+                    return false;
+                }
+                index = member_index(element->children.front()->text);
+                value = element->children.back().get();
+                if (index >= type->fields.size()) {
+                    return false;
+                }
+            }
+            ++positional;
+            if (!value) {
+                continue;
+            }
+            if (index < type->fields.size() &&
+                !fold_constant_initializer(*value, type->fields[index],
+                                           offset + field_offsets[index],
+                                           bytes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case ir::TypeKind::Void:
+    case ir::TypeKind::Function:
+        return false;
+    }
+    return false;
+}
+
 bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializer,
                                               ir::GlobalVariable* global) {
-    if (!global || !global->element_type ||
-        global->element_type->kind != ir::TypeKind::Array) {
+    if (!global || !global->element_type) {
+        return false;
+    }
+    // A global whose type holds a floating-point scalar is emitted as the byte
+    // image of that type, so the object carries the target-width IEEE bit
+    // pattern instead of a zero fill and a run-time store (ADR 0072). An
+    // initializer with a non-constant part answers false and keeps the store.
+    if (type_holds_float(global->element_type)) {
+        std::vector<std::uint8_t> image(ir_size_of(global->element_type), 0);
+        if (!fold_constant_initializer(initializer, global->element_type, 0,
+                                       image)) {
+            return false;
+        }
+        global->initializer = module_->constant_data_array(
+            global->element_type, std::move(image));
+        return true;
+    }
+    if (global->element_type->kind != ir::TypeKind::Array) {
         return false;
     }
     if (initializer.kind != frontend::AstKind::InitializerList) {
