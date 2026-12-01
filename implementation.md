@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-11-30T18:40:00-08:00 — KR216 float-materialisation gate (Windows + Linux), family gate and ARM64
+Revision: e19a4e4 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
+
+windows-msvc-debug    PASS 1198/1198
+windows-msvc-release  PASS 1198/1198
+linux-gcc-debug       PASS 865/865
+linux-gcc-release     PASS krc_tests 464/464  (unit suite; the preset gate runs it directly)
+linux-clang-debug     PASS 865/865
+linux-sanitize        PASS 865/865
+family gate           PASS 20/20  (krcompiler debug+release 1198, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; Linux halves and the krdbg two-adapter suites included)
+ARM64 (BitWhiz)       PASS  (krcompiler 1196/1196 — the conditional KR216 executed row is not registered without an emulator; krc_tests 6,228 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: scalar float/double global initialisers still emit zero words and file-scope value construction still takes the default constructor (priorities 25-26 in progress); template-instance overload collapse and the move-assignment deletion clause remain open (priorities 23-24)
+
+This gate covers priority 20: the KR216 back-end now materialises a ConstantFloat operand of FPTrunc/FPExt/FPToSI/FPToUI through load_fp with the source width instead of requiring a frame slot the constant cannot have, so tier1/floats.c compiles and runs on KR216 at all four levels and the executed row asserts the transcript. The optional EXPECT_TRANSCRIPT mode in BuildAndRunKr216.cmake and the first KR216 back-end unit suite pin it. No other target changed, and BitWhiz wrote its own log entry.
+
+
 2026-11-30T17:45:00-08:00 — prvalue elision and global initialiser gate (Windows + Linux), family gate and ARM64
 Revision: 5d850d9 (the gated tree; this record commit and the auto-written ARM64 log entry follow it)
 
