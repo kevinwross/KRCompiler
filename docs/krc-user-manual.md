@@ -569,8 +569,9 @@ calls `main` and exits with the status in `R2`. The default image base is
 KR216 has 16-bit pointers with 32-bit `long` and 64-bit integers, and it has
 floating point. The backend, assembler, and `K216` image container are
 implemented; this repository's test suite covers KR216 at the assembly and
-object level. The sibling `kr216` repository carries the VM, and its guest tests
-run the images this tree produces.
+object level, and links and executes images when the sibling `kr216` repository's
+emulator is configured (the `KRC_KR216_VM` cache variable). The sibling
+repository carries the VM, and its guest tests run the images this tree produces.
 
 Compile and link a C program:
 
@@ -607,8 +608,9 @@ inspected without running it:
 & $krc --dump-symbols hello.kr216
 ```
 
-C++ compiles for KR216 as well; link it with the same runtime objects. Execution
-of C++ on KR216 is untested in this tree because there is no VM here to run it.
+C++ compiles for KR216 as well; link it with the same runtime objects. When the
+sibling emulator is configured, the suite also links and runs C++ images on
+KR216.
 
 ## 9. KR64
 
