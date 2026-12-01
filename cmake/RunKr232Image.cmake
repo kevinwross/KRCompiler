@@ -30,7 +30,7 @@ if(DEFINED FRAME_HASH AND NOT FRAME_HASH STREQUAL "")
 endif()
 
 execute_process(
-    COMMAND "${VM}" vm "${IMAGE}" --max-steps ${MAX_STEPS} ${optional_args}
+    COMMAND "${VM}" vm "${IMAGE}" --display=null --max-steps ${MAX_STEPS} ${optional_args}
     OUTPUT_VARIABLE output
     ERROR_VARIABLE error
     RESULT_VARIABLE result)

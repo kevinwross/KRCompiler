@@ -145,7 +145,7 @@ if(DEFINED MAX_STEPS AND NOT MAX_STEPS STREQUAL "")
     set(step_limit "${MAX_STEPS}")
 endif()
 
-execute_process(COMMAND "${VM}" vm "${WORK}/kr232_program.kr232" --max-steps ${step_limit}
+execute_process(COMMAND "${VM}" vm "${WORK}/kr232_program.kr232" --display=null --max-steps ${step_limit}
                         ${input_args} ${run_args}
                 RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(DEFINED EXPECT_EXIT AND NOT EXPECT_EXIT STREQUAL "" AND NOT result EQUAL EXPECT_EXIT)
@@ -169,7 +169,7 @@ if(DEFINED EXPECT_FRAME AND NOT EXPECT_FRAME STREQUAL "")
     # anything is not a drawing: two were recorded that way when the graphics
     # clip clipped every pixel away and the device still answered OK.
     if(DEFINED BLANK_IMAGE AND NOT BLANK_IMAGE STREQUAL "" AND EXISTS "${BLANK_IMAGE}")
-        execute_process(COMMAND "${VM}" vm "${BLANK_IMAGE}" --frame-hash
+        execute_process(COMMAND "${VM}" vm "${BLANK_IMAGE}" --display=null --frame-hash
                         OUTPUT_VARIABLE blank_output RESULT_VARIABLE blank_code)
         if(NOT blank_code EQUAL 0 OR NOT blank_output MATCHES "frame ([0-9a-f]+)")
             message(FATAL_ERROR "cannot measure the blank frame: ${blank_output}")

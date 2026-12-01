@@ -86,7 +86,7 @@ if(DEFINED EXPECT_TRANSCRIPT AND NOT EXPECT_TRANSCRIPT STREQUAL "")
 endif()
 
 execute_process(
-    COMMAND "${VM}" "${image}" --max-instructions ${step_limit} ${run_args}
+    COMMAND "${VM}" "${image}" --display=null --max-instructions ${step_limit} ${run_args}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT result EQUAL EXPECT_EXIT)
     message(FATAL_ERROR
