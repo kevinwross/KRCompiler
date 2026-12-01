@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T00:14:00-08:00 — parallel ctest at jobs 8 (Windows + Linux), family gate and ARM64
+Revision: 8cd752f (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
+
+windows-msvc-debug    PASS 1229/1229   (suite wall time 87.7 s at jobs 8; serial baseline 496.1 s)
+windows-msvc-release  PASS 1229/1229   (26.7 s; serial 146.5 s)
+linux-gcc-debug       PASS 877/877     (17.6 s; serial 95.3 s)
+linux-gcc-release     PASS krc_tests 498/498  (6.1 s; serial 32.4 s)
+linux-clang-debug     PASS 877/877     (19.0 s; serial 99.0 s)
+linux-sanitize        PASS 877/877     (72.4 s; serial 386.9 s)
+family gate           PASS 20/20  (krcompiler debug+release 1229, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5; the compiler test row fell from 690 s to 148 s and the release row from 159 s to 40 s with the new preset)
+ARM64 (BitWhiz)       PASS  (krcompiler 1222/1222; krc_tests 6,409 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: the cross-row rule (one row suite at a time) is unchanged and still not measured at any concurrency; ARM64 at jobs 8 on the 4-core Pi (the family row runs it, this BitWhiz run is the compiler suite); appended items 31–33 and 37 remain
+
+This gate covers item 30: all six test presets moved from jobs 1 to jobs 8 after 36 green full-suite parallel runs (5/5 or 3/3 per preset at -j8, plus 5/5 and 3/3 at -j16 on Windows), with one validation run per preset using the edited preset. The 8-versus-16 choice is deliberate: the Linux presets also run on the 4-core ARM64 host and the family gate overlaps rows, so 8 keeps headroom at roughly 5.4–5.7x. Parallelism inside a row is safe because the shared-output-path flake was fixed and audited; overlapping two rows suites remains forbidden and is documented separately. The family gate itself now runs the same suites at 8 and its compiler rows are correspondingly faster. No test rows or expected counts changed, and no compiler behaviour changed.
+
+
 2026-11-30T22:59:00-08:00 — overloads, assignment, padded aggregates, scalar conversion, global alignment and host decisions (Windows + Linux), family gate and ARM64
 Revision: 87a4f80 (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
 
