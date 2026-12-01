@@ -4745,9 +4745,34 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                 if (local->frontend_type &&
                     local->frontend_type->kind == frontend::TypeKind::Record &&
                     local->frontend_type->record) {
+                    // The front end records which operator the postfix
+                    // expression selected; use that exact overload. A lone
+                    // operator keeps the historical key fallback.
+                    ir::Function* overload = nullptr;
+                    if (const auto* selection =
+                            sema_.member_call_selection(expression)) {
+                        overload = find_method_overload(
+                            local->frontend_type->record->tag,
+                            "operator" + expression.text,
+                            selection->is_const, selection->type);
+                    }
                     const auto methods =
                         class_methods_.find(local->frontend_type->record->tag);
-                    if (methods != class_methods_.end()) {
+                    if (overload == nullptr && methods != class_methods_.end()) {
+                        // A true pre/post overload pair is keyed by parameter
+                        // signature; the postfix form is the one that takes an
+                        // extra `int`.
+                        const auto prefix = "operator" + expression.text + "#";
+                        for (const auto& [key, candidate] : methods->second) {
+                            if (candidate && candidate->type &&
+                                candidate->type->parameters.size() > 1 &&
+                                key.starts_with(prefix)) {
+                                overload = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (overload == nullptr && methods != class_methods_.end()) {
                         auto method =
                             methods->second.find("operator" + expression.text + "#1");
                         if (method == methods->second.end()) {
@@ -4759,29 +4784,29 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                                 "operator" + expression.text + "#0");
                         }
                         if (method != methods->second.end()) {
-                            auto self = emit_lvalue(*expression.children.front());
-                            if (self.value) {
-                                auto* self_value = self.value;
-                                if (self_value->type !=
-                                    method->second->type->parameters[0]) {
-                                    self_value = builder_.create(
-                                        ir::Opcode::BitCast,
-                                        method->second->type->parameters[0],
-                                        {self_value}, "post.this");
-                                }
-                                std::vector<ir::Value*> arguments{self_value};
-                                if (method->second->type->parameters.size() > 1) {
-                                    arguments.push_back(module_->constant_int(
-                                        method->second->type->parameters[1], 0));
-                                }
-                                auto* call = create_call_instruction(
-                                    method->second, std::move(arguments),
-                                    method->second->type->return_type,
-                                    "post.operator");
-                                return reference_result(call, method->second, method->second->type->return_type);
-
-
+                            overload = method->second;
+                        }
+                    }
+                    if (overload != nullptr) {
+                        auto self = emit_lvalue(*expression.children.front());
+                        if (self.value) {
+                            auto* self_value = self.value;
+                            if (self_value->type != overload->type->parameters[0]) {
+                                self_value = builder_.create(
+                                    ir::Opcode::BitCast,
+                                    overload->type->parameters[0],
+                                    {self_value}, "post.this");
                             }
+                            std::vector<ir::Value*> arguments{self_value};
+                            if (overload->type->parameters.size() > 1) {
+                                arguments.push_back(module_->constant_int(
+                                    overload->type->parameters[1], 0));
+                            }
+                            auto* call = create_call_instruction(
+                                overload, std::move(arguments),
+                                overload->type->return_type, "post.operator");
+                            return reference_result(call, overload,
+                                                    overload->type->return_type);
                         }
                     }
                 }

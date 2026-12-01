@@ -1762,11 +1762,9 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
             ? method_name + "#" + std::to_string(parameter_count) + "#value"
             : is_assignment
                   ? method_name + "#" + assignment_kind
-                  : is_incdec
-                        ? method_name + "#" + std::to_string(parameter_count)
-                        : method_registration_key(*record_type->record,
-                                                  method_name, method_is_const,
-                                                  frontend_type);
+                  : method_registration_key(*record_type->record,
+                                            method_name, method_is_const,
+                                            frontend_type);
     auto& method_map = class_methods_[record_name];
     const auto existing = method_map.find(method_key);
     const bool reused_declaration =
@@ -1785,12 +1783,9 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
                 ? record_name + "_ctor_" + std::to_string(parameter_count) + "_value"
                 : is_assignment
                       ? record_name + "_op_eq_" + assignment_kind
-                      : is_incdec
-                            ? record_name + "_op_inc_" +
-                                  std::to_string(parameter_count)
-                            : method_registration_symbol(
-                                  *record_type->record, method_name,
-                                  method_is_const, frontend_type);
+                      : method_registration_symbol(
+                            *record_type->record, method_name,
+                            method_is_const, frontend_type);
         function = module_->add_function(mangled, ir_type, ir::Linkage::Weak, false);
         function->debug_name =
             is_constructor ? record_name + "::" + class_name
@@ -1816,7 +1811,7 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
         }
         method_map[method_key] = function;
     }
-    if (!is_constructor && !is_assignment && !is_incdec) {
+    if (!is_constructor && !is_assignment) {
         register_method_overload(*record_type->record, method_name,
                                  method_is_const, frontend_type, function);
     }
@@ -2154,7 +2149,7 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
             if (method_name.empty()) {
                 continue;
             }
-            if (!is_constructor && !is_assignment && !is_incdec &&
+            if (!is_constructor && !is_assignment &&
                 methods.contains(method_registration_key(
                     *record, method_name, method_is_const, frontend_type))) {
                 continue;
@@ -2185,12 +2180,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                           "_" + constructor_kind
                     : is_assignment
                           ? record->tag + "_op_eq_" + assignment_kind
-                          : is_incdec
-                                ? record->tag + "_op_inc_" +
-                                      std::to_string(parameter_count)
-                                : method_registration_symbol(*record, method_name,
-                                                             method_is_const,
-                                                             frontend_type);
+                          : method_registration_symbol(*record, method_name,
+                                                       method_is_const,
+                                                       frontend_type);
             auto* function =
                 module_->add_function(mangled, ir_type, ir::Linkage::Weak, false);
             function->debug_name =
@@ -2224,12 +2216,9 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
                           constructor_kind
                     : is_assignment
                           ? method_name + "#" + assignment_kind
-                          : is_incdec
-                                ? method_name + "#" +
-                                      std::to_string(parameter_count)
-                                : method_registration_key(*record, method_name,
-                                                          method_is_const,
-                                                          frontend_type);
+                          : method_registration_key(*record, method_name,
+                                                    method_is_const,
+                                                    frontend_type);
             methods.emplace(method_key, function);
             register_method_overload(*record, method_name, method_is_const,
                                      frontend_type, function);
