@@ -249,10 +249,13 @@ target may legally throw, so a blanket terminate pad would turn correct programs
 into exit 134. The safe rule is "enforce only what the compiler can prove;
 propagate otherwise". Not enforced, in addition to genuinely dynamic targets:
 
-- a target reached through a pointer the compiler does not track. The only
-  constant initializer shape for a function pointer today is the cast call; a
-  file-scope `void (*handler)() = f;` is lowered to a run-time store in
-  `__krc_init_globals`, so the load is not a constant and stays dynamic.
+- a target reached through a pointer the compiler does not track. A file-scope
+  function pointer initialised with a constant function address — `Hook handler
+  = f;`, `&f`, or a cast of either — is emitted as static address data, so a
+  load from it names one function and its specification is applied (see the
+  amendment below). A pointer whose initialiser is not a constant address (a
+  call, or another expression only known at run time) is a run-time store in
+  `__krc_init_globals` and stays dynamic.
 - a call to a classified function whose specification is not in this
   translation unit. The classifier reads an explicit `noexcept` from a
   declarator; a function known only as an external symbol has no declarator
@@ -281,8 +284,42 @@ function and does not change the enclosing body's routing.
 `function_pointer_noexcept_terminate.cpp` casts a `noexcept` function to a
 function-pointer type, calls the pointer, and requires 134 on KR32 and KR232;
 `function_pointer_not_enforced.cpp` requires 42 by catching the exception from
-three calls that must not terminate — a dynamic target and a statically known
-target that is not declared `noexcept`, both of which would be over-terminated by
-a blanket pad. `test_irgen.cpp` pins the terminate pad on a statically known
-indirect call, its absence for the two not-enforced shapes, the pad on a direct
-call to an explicitly `noexcept` function, and the member destructor's own pad.
+four calls that must not terminate — a dynamic target, a statically known target
+that is not declared `noexcept`, and a file-scope pointer whose initialiser is a
+run-time call — all of which would be over-terminated by a blanket pad.
+`test_irgen.cpp` pins the terminate pad on a statically known indirect call, its
+absence for the not-enforced shapes, the pad on a direct call to an explicitly
+`noexcept` function, and the member destructor's own pad.
+
+## Amendment: file-scope function-pointer initialisers (2026-11-30)
+
+A file-scope function pointer initialised with a constant function address was
+lowered to a run-time store in `__krc_init_globals`, so a load from it was not a
+constant and this ADR's rule did not see the target. Such an initialiser is now
+static data: the address is emitted as the one-element `ConstantAddressArray`
+that a scalar pointer with one constant address already uses, the global is
+recorded as constant, and no run-time store is emitted. A load from that global
+therefore names the function its initialiser names, and a call through the
+pointer enforces that function's exception specification exactly as a cast call
+does. That covers `Hook handler = f;`, `Hook handler = &f;`, and a cast of
+either to the pointer type.
+
+The representation also fixes a static-initialisation defect of the same shape
+as the string-literal case: a translation unit that does not define `main` never
+runs its own `__krc_init_globals`, so a function pointer initialised there was
+left null.
+
+A pointer whose initialiser is not a constant address — a call, or a value only
+known at run time — stays a run-time store and remains a dynamic target. The
+rule reads the initialiser, not a later assignment: a pointer the program writes
+after initialisation keeps the initialiser's specification at the call site.
+
+### Evidence
+
+`function_pointer_global_terminate.cpp` declares `Hook handler = refuse;` where
+`refuse` is `noexcept`, calls `handler()`, and requires exit 134 on KR32 and
+KR232. `function_pointer_not_enforced.cpp` keeps its documented propagating
+shapes and adds a file-scope pointer whose initialiser is a call; it requires 42
+on both targets. `test_irgen.cpp` pins the constant `ConstantAddressArray`
+initialiser for `f`, `&f` and `(Hook)f`, the resulting terminate pad, and the
+absence of a pad for a file-scope pointer with a dynamic initialiser.

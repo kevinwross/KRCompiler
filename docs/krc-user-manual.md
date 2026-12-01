@@ -657,8 +657,10 @@ elements through each subobject's own assignment operator. A user-declared move
 constructor or move assignment operator deletes the implicit copy assignment, so
 an assignment that would use it is rejected with `call to implicitly deleted
 assignment operator`. A member initialiser's prvalue, such as
-`Outer() : inner(Inner(5))`, initialises the member in place: the inner
-constructor runs once and no copy or move constructor runs.
+`Outer() : inner(Inner(5))` or one returned by a call (`inner(make_inner())`),
+initialises the member in place: the constructor runs once and no copy or move
+constructor runs. A file-scope `S copy(source);` copy-initialises the global from
+the lvalue of the same class, so the copy constructor runs.
 
 Known limits:
 
@@ -721,11 +723,13 @@ propagating to an enclosing handler: that covers a destructor that throws while
 the stack is already unwinding, a by-value parameter's copy constructor, a
 `delete` that dispatches through a virtual destructor slot, and a call inside a
 lambda body invoked through its function pointer
-([ADR 0068](decisions/0068-implicit-noexcept.md), with its two 2026-11-30
+([ADR 0068](decisions/0068-implicit-noexcept.md), with its 2026-11-30
 amendments). A function declared `noexcept` carries the same contract wherever it
 is called directly, and an indirect call enforces it when the compiler can prove
 the target: a cast call such as `((Hook)target)()`, or a pointer loaded from a
-constant initializer naming one function. A call through a function pointer whose
+constant initializer naming one function — a file-scope function pointer
+initialised with a function address is such an initializer. A call through a
+function pointer whose
 target is not statically known is not routed to a terminate pad, because a
 `noexcept(false)` target may legally throw. A synthesized member destructor or
 global constructor/destructor wrapper owns the pad its own destructor calls need.
