@@ -22,6 +22,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 - [stdlib.md](stdlib.md) — the shipped C++ standard-library subset: each header's reachable declarations, the element requirements, the declarations that are present but not reachable, and what is absent.
 - [toolchain-embedding.md](toolchain-embedding.md) — `krc::toolchain` and `krc::debug`: package, call sequence, ownership, errors, and listing.
+- [vm-cli.md](vm-cli.md) — the `krvm surface 1` CLI contract: grammar, common core, per-VM namespaced extensions, the 49-spelling map, strict numeric validation, exit codes, `--dump-schema` and migration phases. Its schema document is described by [vm-cli.schema.json](vm-cli.schema.json).
 - [abi.md](abi.md) — C/C++ ABI, data models, calling conventions, mangling, EH and RTTI. The KR32 C ABI is frozen by [ADR 0001](decisions/0001-kr32-c-abi-freeze.md); the C++/EH sections are draft.
 - [abi-kr16.md](abi-kr16.md) — KR16 IP16 scalar ABI, frame layout, and link rules. Draft.
 - [abi-kr216.md](abi-kr216.md) — KR216 `Ip16Long32` ABI: registers, frames, aggregates, object rules. Accepted 2026-11-22; [ADR 0056](decisions/0056-kr216-64-bit-calling-convention.md) adds the 64-bit convention.

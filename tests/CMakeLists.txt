@@ -51,10 +51,11 @@ add_executable(krc_tests
     unit/test_display_text.cpp
     unit/test_display_surface.cpp
     unit/test_display_service.cpp
+    unit/test_vmcli.cpp
     unit/test_fixture_extractor.cpp
     unit/test_toolchain.cpp
 )
-target_link_libraries(krc_tests PRIVATE krc::toolchain krc::display krc_fixture_extractor)
+target_link_libraries(krc_tests PRIVATE krc::toolchain krc::display krc::vmcli krc_fixture_extractor)
 target_include_directories(krc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_include_directories(krc_tests SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/doctest")
 target_compile_definitions(krc_tests PRIVATE KRC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -97,6 +98,10 @@ endif()
 krc_apply_sanitizers(krc_tests)
 
 add_test(NAME krc_tests COMMAND krc_tests)
+
+# The vmcli surface is also runnable on its own, so a failing contract row names
+# itself in the log instead of hiding inside the one whole-unit row.
+add_test(NAME krc_vmcli_unit COMMAND krc_tests "--test-case=vmcli:*")
 
 add_test(NAME krc_tree_boundary
     COMMAND ${CMAKE_COMMAND}
@@ -1690,6 +1695,19 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 "-DCMAKE_EXE_LINKER_FLAGS=${krc_display_consumer_link_flags}"
                 "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDisplayPackage.cmake)
+
+    # The header-only surface, proved the same way: find_package resolves, the
+    # imported target carries the headers, and a consumer compiles the parser,
+    # the eager table checks and the generated schema.
+    add_test(NAME krc_vmcli_package_consumer
+        COMMAND ${CMAKE_COMMAND}
+                -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_vmcli_package
+                "-DCONFIG=$<CONFIG>"
+                "-DCMAKE_CXX_FLAGS=${krc_display_consumer_cxx_flags}"
+                "-DCMAKE_EXE_LINKER_FLAGS=${krc_display_consumer_link_flags}"
+                "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                -P ${CMAKE_SOURCE_DIR}/cmake/CheckVmcliPackage.cmake)
 
     add_test(NAME krc_kr16_crt0_object
         COMMAND $<TARGET_FILE:krc> -c --target=kr16 --emit-object

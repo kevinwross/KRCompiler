@@ -312,6 +312,20 @@ target_compile_features(krc_display PUBLIC cxx_std_20)
 krc_apply_warnings(krc_display)
 krc_apply_sanitizers(krc_display)
 
+# `krc::vmcli` is the header-only `krvm surface 1` model (ADR 0074): the option
+# tables, the strict parser, the generated help and the schema document. A VM
+# links it to get the contract, the parser and the diagnostics; krdbg links it
+# to read the schema. It has no source files and no dependency beyond the
+# standard library.
+add_library(krc_vmcli INTERFACE)
+add_library(krc::vmcli ALIAS krc_vmcli)
+set_target_properties(krc_vmcli PROPERTIES EXPORT_NAME vmcli)
+target_include_directories(krc_vmcli INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_compile_features(krc_vmcli INTERFACE cxx_std_20)
+
 # `krc::toolchain` is the public build facade. Its archive carries the compiler
 # implementation, so a host links one static library and gets compile, assemble
 # and link without a subprocess or a second entry point.
@@ -483,10 +497,11 @@ if(KRC_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-# The exported package. Consumers see exactly two targets — `krc::toolchain` and
-# `krc::debug` — and the headers under include/krc. The compiler implementation
-# is compiled into krc-toolchain's archive and never exported as a target.
-install(TARGETS krc_toolchain krc_debug krc_display
+# The exported package. Consumers see four targets — `krc::toolchain`,
+# `krc::debug`, `krc::display` and `krc::vmcli` — and the headers under
+# include/krc. The compiler implementation is compiled into krc-toolchain's
+# archive and never exported as a target.
+install(TARGETS krc_toolchain krc_debug krc_display krc_vmcli
     EXPORT krcTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
@@ -536,7 +551,7 @@ else()
         "KRC_BUILD_TOOLS=OFF: the installed package carries no target sysroot or runtime")
 endif()
 
-foreach(package IN ITEMS krc-toolchain krc-debug krc-display)
+foreach(package IN ITEMS krc-toolchain krc-debug krc-display krc-vmcli)
     configure_package_config_file(
         "cmake/${package}-config.cmake.in"
         "${CMAKE_CURRENT_BINARY_DIR}/${package}-config.cmake"
