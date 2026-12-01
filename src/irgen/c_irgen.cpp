@@ -3500,6 +3500,43 @@ std::optional<double> CIRGen::evaluate_float_constant(
     }
 }
 
+bool CIRGen::fold_scalar_to_integer(const frontend::AstNode& expression,
+                                    ir::TypePtr type, std::int64_t& value) {
+    if (!type || type->kind != ir::TypeKind::Integer) {
+        return false;
+    }
+    std::int64_t folded = 0;
+    bool constant = false;
+    if (sema_.evaluate_constant_expression(expression, folded)) {
+        constant = true;
+    } else if (const auto floating = evaluate_float_constant(expression)) {
+        // C11 6.3.1.4: a finite value in the integer type's range converts by
+        // truncating toward zero; a value outside it has undefined behaviour, so
+        // the fold declines rather than inventing a number.
+        if (*floating >= -9223372036854775808.0 &&
+            *floating < 9223372036854775808.0) {
+            folded = static_cast<std::int64_t>(*floating);
+            constant = true;
+        }
+    }
+    if (!constant) {
+        return false;
+    }
+    // C11 6.3.1.3: an integer-to-integer conversion keeps the low bits of the
+    // target width and reads them back in the target's signedness, so
+    // `char c = 300;` is 44 and `unsigned char c = -1;` is 255.
+    if (type->bits > 0 && type->bits < 64) {
+        const auto mask = (std::uint64_t{1} << type->bits) - 1;
+        auto reduced = static_cast<std::uint64_t>(folded) & mask;
+        if (type->is_signed && (reduced & (std::uint64_t{1} << (type->bits - 1))) != 0) {
+            reduced |= ~mask;
+        }
+        folded = static_cast<std::int64_t>(reduced);
+    }
+    value = folded;
+    return true;
+}
+
 namespace {
 
 // Writes one scalar's bytes into an object image. Every target profile is

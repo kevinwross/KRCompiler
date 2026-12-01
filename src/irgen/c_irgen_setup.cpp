@@ -2988,27 +2988,30 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
         global_initializers_.push_back({global, initializer});
         return;
     }
-    switch (initializer->kind) {
-    case frontend::AstKind::IntegerLiteral: {
-        long long value = 0;
-        if (sema_.evaluate_constant_expression(*initializer, value) && ir::is_integer(type)) {
-            global->initializer = module_->constant_int(type, value);
+    // A scalar constant of a different arithmetic type converts when the object
+    // is initialised: `int x = 1.5;` is 1, not a zero fill, and an integer
+    // initialiser is narrowed to the object's width (C11 6.3.1.3-4). The fold
+    // covers literals, unary signs and casts the front end can evaluate; a value
+    // it cannot fold keeps the run-time store, as a non-constant initialiser
+    // always did. Out-of-range *literal* diagnostics belong to Sema and are
+    // unchanged.
+    if (ir::is_integer(type)) {
+        std::int64_t integer_value = 0;
+        if (fold_scalar_to_integer(*initializer, type, integer_value)) {
+            global->initializer = module_->constant_int(type, integer_value);
+            return;
         }
-        break;
+        global_initializers_.push_back({global, initializer});
+        return;
     }
+    switch (initializer->kind) {
+    case frontend::AstKind::IntegerLiteral:
     case frontend::AstKind::FloatLiteral: {
-        // A floating-typed global was handled above. For an integer-typed one
-        // the literal is still not folded (a converted constant would truncate),
-        // so it keeps the zero fill it had.
+        // An integer-typed global was folded above and a floating-typed one was
+        // handled before it; a pointer or other type keeps the zero fill it had.
         break;
     }
     default: {
-        long long value = 0;
-        if (ir::is_integer(global->element_type) &&
-            sema_.evaluate_constant_expression(*initializer, value)) {
-            global->initializer = module_->constant_int(global->element_type, value);
-            break;
-        }
         // A file-scope pointer initialised with a constant function address is
         // link-time data, not a run-time store: emit its target as the
         // one-element address array that already represents a scalar pointer
@@ -3024,10 +3027,6 @@ void CIRGen::collect_global(const frontend::AstNode& specifiers,
                 global->constant = true;
                 break;
             }
-        }
-        if (ir::is_integer(global->element_type) ||
-            ir::is_pointer(global->element_type) ||
-            ir::is_float(global->element_type)) {
             global_initializers_.push_back({global, initializer});
             break;
         }

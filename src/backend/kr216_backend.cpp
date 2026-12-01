@@ -22,11 +22,19 @@ std::string label_for(const ir::BasicBlock& block) {
     return ".L" + block.parent->name + "." + block.name;
 }
 
+// A scalar's alignment is its width, capped at the strictest alignment the
+// machine gives a field, which is what Sema's `align_of` reports as
+// `min(size_of, 8)` and IRGen's `ir_align_of` as the width in bytes. A wider
+// integer must not be rounded down to the two-byte word: `long` is 32 bits here,
+// so `struct { char c; long l; }` has `l` at 4 and the record is eight bytes, and
+// the front end's `sizeof`/`offsetof` and the back end's field offset have to
+// name the same bytes.
 std::uint32_t type_alignment(const ir::TypePtr& type) {
     if (!type) return 1;
     switch (type->kind) {
     case ir::TypeKind::Integer:
-        return type->bits <= 8 ? 1 : 2;
+        return std::min<std::uint32_t>(
+            std::max<std::uint32_t>(1, type->bits / 8), 8);
     case ir::TypeKind::Float:
         return type->bits <= 32 ? 4 : 8;
     case ir::TypeKind::Pointer:
@@ -112,44 +120,17 @@ bool returns_aggregate(const ir::Function& function) {
            is_aggregate(function.type->return_type);
 }
 
-bool gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
-                std::string& error) {
-    offset = 0;
-    ir::TypePtr current = instruction.source_type;
-    for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
-        const auto* constant =
-            dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
-        if (!constant) {
-            error = "kr216 dynamic GEP indices are not implemented";
-            return false;
-        }
-        const auto element = constant->value;
-        if (index == 1) {
-            offset += static_cast<std::uint32_t>(element *
-                                                 static_cast<std::int64_t>(type_size(current)));
-            continue;
-        }
-        if (current && current->kind == ir::TypeKind::Array) {
-            offset += static_cast<std::uint32_t>(
-                element * static_cast<std::int64_t>(type_size(current->element)));
-            current = current->element;
-            continue;
-        }
-        if (current && current->kind == ir::TypeKind::Struct) {
-            if (element < 0 || static_cast<std::size_t>(element) >= current->fields.size()) {
-                error = "kr216 GEP struct index is out of range";
-                return false;
-            }
-            for (std::int64_t field = 0; field < element; ++field) {
-                offset += type_size(current->fields[static_cast<std::size_t>(field)]);
-            }
-            current = current->fields[static_cast<std::size_t>(element)];
-            continue;
-        }
-        error = "kr216 GEP index does not select an aggregate element";
-        return false;
+// The byte offset of a record's field. Each field starts at the next multiple of
+// its own alignment, the rule `type_size` lays the record out with; summing the
+// preceding fields' sizes alone puts a field that follows a narrower one at the
+// wrong byte on a padded layout.
+std::uint32_t field_offset(const ir::TypePtr& record, std::size_t index) {
+    std::uint32_t offset = 0;
+    for (std::size_t field = 0; field < index; ++field) {
+        offset = round_up(offset, type_alignment(record->fields[field]));
+        offset += type_size(record->fields[field]);
     }
-    return true;
+    return round_up(offset, type_alignment(record->fields[index]));
 }
 
 struct ArgClass {
@@ -373,6 +354,44 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
 }
 
 }  // namespace
+
+bool kr216_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
+                      std::string& error) {
+    offset = 0;
+    ir::TypePtr current = instruction.source_type;
+    for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
+        const auto* constant =
+            dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
+        if (!constant) {
+            error = "kr216 dynamic GEP indices are not implemented";
+            return false;
+        }
+        const auto element = constant->value;
+        if (index == 1) {
+            offset += static_cast<std::uint32_t>(element *
+                                                 static_cast<std::int64_t>(type_size(current)));
+            continue;
+        }
+        if (current && current->kind == ir::TypeKind::Array) {
+            offset += static_cast<std::uint32_t>(
+                element * static_cast<std::int64_t>(type_size(current->element)));
+            current = current->element;
+            continue;
+        }
+        if (current && current->kind == ir::TypeKind::Struct) {
+            if (element < 0 || static_cast<std::size_t>(element) >= current->fields.size()) {
+                error = "kr216 GEP struct index is out of range";
+                return false;
+            }
+            offset += field_offset(current, static_cast<std::size_t>(element));
+            current = current->fields[static_cast<std::size_t>(element)];
+            continue;
+        }
+        error = "kr216 GEP index does not select an aggregate element";
+        return false;
+    }
+    return true;
+}
 
 Kr216Backend::Kr216Backend(const ir::Module& module, const target::TargetProfile& profile,
                            OptimizationLevel level, std::string source_name)
@@ -1615,7 +1634,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     dynamic_cast<const ir::ConstantInt*>(instruction->operands[1]) == nullptr;
                 std::uint32_t offset = 0;
                 if (!dynamic_index) {
-                    if (!gep_offset(*instruction, offset, error)) return;
+                    if (!kr216_gep_offset(*instruction, offset, error)) return;
                 } else if (instruction->operands.size() != 2) {
                     error = "kr216 dynamic GEP with more than one index is not implemented";
                     return;

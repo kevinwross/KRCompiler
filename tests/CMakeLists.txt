@@ -46,6 +46,7 @@ add_executable(krc_tests
     unit/test_kr216_object.cpp
     unit/test_kr216_image.cpp
     unit/test_kr216_debug.cpp
+    unit/test_kr16_backend.cpp
     unit/test_kr216_backend.cpp
     unit/test_display_text.cpp
     unit/test_display_surface.cpp
@@ -1532,6 +1533,54 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_float_initializer
                     -DEXPECT_EXIT=42
                     -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # A padded record's field sits at the offset the record layout gives it,
+        # not at the sum of the preceding fields' sizes: the initialiser stores
+        # through a struct-field getelementptr and every read below addresses the
+        # byte the layout names. The fields are read through a global, a
+        # run-time-loaded pointer, a run-time array index and a local, and the
+        # program returns 42 only when all of them hold the initialised value.
+        add_test(NAME krc_run_kr216_padded_aggregate_field
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/padded_aggregate_kr216.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_padded_aggregate_field
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # A 32-bit field follows a `char`: the front end aligns it to four and
+        # reports an eight-byte record, and the back end's field offset and
+        # record stride must agree or the reads name other bytes. This is the
+        # layout the two-byte alignment rule mislaid out.
+        add_test(NAME krc_run_kr216_padded_long_field
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/padded_long_kr216.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_padded_long_field
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # The converted values come from a translation unit that never runs a
+        # global initialiser, so only the data section can hold them: floating
+        # to int/char/short/long, and integer to double/float. Returns 42 only
+        # when every conversion matches C's rules.
+        add_test(NAME krc_run_kr216_global_scalar_conversion
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion.c
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion_data.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_scalar_conversion
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
     # <krc/display.h> and the SYS 5 runtime: a program that calls every wrapper and the stdio
@@ -1614,6 +1663,31 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_struct_local.c
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_struct_local.kr16
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
+
+    # A padded record's field sits at the offset the record layout gives it, not
+    # at the sum of the preceding fields' sizes: the initialiser stores through a
+    # struct-field getelementptr and every read below addresses the byte the
+    # layout names. The fields are read through a global, a run-time-loaded
+    # pointer, a run-time array index and a local, and the program returns 42 only
+    # when all of them hold the initialised value.
+    add_test(NAME krc_link_kr16_padded_aggregate_field
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/padded_aggregate_kr16.c
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_padded_aggregate_field.kr16
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
+    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
+        add_test(NAME krc_run_kr16_padded_aggregate_field
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR16_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_padded_aggregate_field.kr16
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
+        set_tests_properties(krc_run_kr16_padded_aggregate_field PROPERTIES
+            DEPENDS krc_link_kr16_padded_aggregate_field)
+    endif()
 
     add_test(NAME krc_kr16_link_runtime
         COMMAND ${CMAKE_COMMAND}
@@ -3093,6 +3167,22 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_float_initializer_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # A scalar object initialised with a constant of a different arithmetic type
+    # holds the converted value in the object's data: C defines `int x = 1.5;` as
+    # 1 (6.3.1.4) and an out-of-range integer initialiser as the target width's
+    # low bits (6.3.1.3). The probe translation unit defines no `main`, so only
+    # the data can make its assertions pass.
+    add_test(NAME krc_link_global_scalar_conversion
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion.c
+                -DEXTRA_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion_data.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_scalar_conversion_linked.kr32
+                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # ADR 0068 dated amendment: a destructor reached through its virtual slot
     # and a copy construction inside a lambda body reached through its function
     # pointer are both non-throwing and terminate.
@@ -3917,6 +4007,19 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_global_float_initializer PROPERTIES
             DEPENDS krc_link_global_float_initializer)
+
+        # The converted values are read from the data section of a translation
+        # unit that never runs a global initialiser. Each bit of the exit status
+        # is one conversion: floating to int/char/short/long, and integer to
+        # double/float.
+        add_test(NAME krc_run_global_scalar_conversion
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_scalar_conversion_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_global_scalar_conversion PROPERTIES
+            DEPENDS krc_link_global_scalar_conversion)
 
         # ADR 0066 copy detection: 42 only if the caller copy, the nested copy,
         # the untouched source and the once-destroyed callee object all hold.

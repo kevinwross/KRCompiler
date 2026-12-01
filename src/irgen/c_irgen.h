@@ -136,6 +136,14 @@ private:
     // the run-time path.
     [[nodiscard]] std::optional<double> evaluate_float_constant(
         const frontend::AstNode& expression);
+    // Folds a scalar constant initialiser into an integer-typed object with C's
+    // conversion rules: a floating value truncates toward zero (C11 6.3.1.4) and
+    // an integer value is reduced to the target width in the target's signedness
+    // (C11 6.3.1.3). Answers false when the initializer is not an arithmetic
+    // constant, which leaves the existing run-time store in place.
+    [[nodiscard]] bool fold_scalar_to_integer(const frontend::AstNode& expression,
+                                              ir::TypePtr type,
+                                              std::int64_t& value);
     // Writes `initializer` into `bytes` as the data-section image of `type` at
     // `offset`. Answers false when any part of the initializer is not a
     // compile-time constant, or when the shape is one the image builder does not

@@ -153,8 +153,23 @@ bool returns_aggregate(const ir::Function& function) {
                     type->kind == ir::TypeKind::Union);
 }
 
-bool gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
-                std::string& error) {
+// The byte offset of a record's field. Each field starts at the next multiple of
+// its own alignment, the rule `type_size` lays the record out with; summing the
+// preceding fields' sizes alone puts a field that follows a narrower one at the
+// wrong byte on a padded layout.
+std::uint32_t field_offset(const ir::TypePtr& record, std::size_t index) {
+    std::uint32_t offset = 0;
+    for (std::size_t field = 0; field < index; ++field) {
+        offset = round_up(offset, type_alignment(record->fields[field]));
+        offset += type_size(record->fields[field]);
+    }
+    return round_up(offset, type_alignment(record->fields[index]));
+}
+
+}  // namespace
+
+bool kr16_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
+                     std::string& error) {
     offset = 0;
     ir::TypePtr current = instruction.source_type;
     for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
@@ -184,10 +199,7 @@ bool gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
                 error = "KR16 GEP struct index is out of range";
                 return false;
             }
-            for (std::int64_t field = 0; field < element; ++field) {
-                offset += type_size(
-                    current->fields[static_cast<std::size_t>(field)]);
-            }
+            offset += field_offset(current, static_cast<std::size_t>(element));
             current = current->fields[static_cast<std::size_t>(element)];
             continue;
         }
@@ -202,8 +214,9 @@ bool gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
 // contributing their own byte offset, and the scale is the size of one element of
 // that aggregate. `getelementptr %T, ptr %base, 0, %i` is the shape a loop over
 // an array field produces.
-bool dynamic_gep_scale(const ir::Instruction& instruction, std::uint32_t& offset,
-                       std::uint32_t& scale, std::string& error) {
+bool kr16_dynamic_gep_scale(const ir::Instruction& instruction,
+                            std::uint32_t& offset, std::uint32_t& scale,
+                            std::string& error) {
     offset = 0;
     scale = 0;
     ir::TypePtr current = instruction.source_type;
@@ -228,9 +241,7 @@ bool dynamic_gep_scale(const ir::Instruction& instruction, std::uint32_t& offset
                 error = "KR16 GEP struct index is out of range";
                 return false;
             }
-            for (std::int64_t field = 0; field < element; ++field) {
-                offset += type_size(current->fields[static_cast<std::size_t>(field)]);
-            }
+            offset += field_offset(current, static_cast<std::size_t>(element));
             current = current->fields[static_cast<std::size_t>(element)];
             continue;
         }
@@ -250,8 +261,6 @@ bool dynamic_gep_scale(const ir::Instruction& instruction, std::uint32_t& offset
     scale = static_cast<std::uint32_t>(type_size(current));
     return true;
 }
-
-}  // namespace
 
 Kr16Backend::Kr16Backend(const ir::Module& module,
                          const target::TargetProfile& profile,
@@ -1072,7 +1081,7 @@ void Kr16Backend::emit_function(std::string& out,
                          instruction->operands[1]) == nullptr);
                 std::uint32_t offset = 0;
                 if (!dynamic_index &&
-                    !gep_offset(*instruction, offset, error)) {
+                    !kr16_gep_offset(*instruction, offset, error)) {
                     return;
                 }
                 if (!instruction->operands.empty() &&
@@ -1086,7 +1095,7 @@ void Kr16Backend::emit_function(std::string& out,
                 }
                 if (aggregate_index) {
                     std::uint32_t scale = 0;
-                    if (!dynamic_gep_scale(*instruction, offset, scale, error)) {
+                    if (!kr16_dynamic_gep_scale(*instruction, offset, scale, error)) {
                         return;
                     }
                     load(instruction->operands.back(), "R1");

@@ -12,6 +12,21 @@
 
 namespace krc::backend {
 
+// The byte offset a constant-index `getelementptr` adds under the KR16 record
+// layout: each field is rounded to its own alignment, arrays advance by element
+// size, and nested records follow the same rule. Exposed so the unit suite can
+// pin the offset without executing a fixture. A dynamic index is an error.
+[[nodiscard]] bool kr16_gep_offset(const ir::Instruction& instruction,
+                                   std::uint32_t& offset, std::string& error);
+
+// The constant-index byte offset and the element scale for a GEP whose last
+// index is a runtime value (for example `base[index].field`). Same layout rules
+// as `kr16_gep_offset`.
+[[nodiscard]] bool kr16_dynamic_gep_scale(const ir::Instruction& instruction,
+                                          std::uint32_t& offset,
+                                          std::uint32_t& scale,
+                                          std::string& error);
+
 // Emits the scalar KR16 assembly subset. Aggregates, globals, and floating
 // point are rejected with a diagnostic until their ABI is defined.
 class Kr16Backend {

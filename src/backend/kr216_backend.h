@@ -13,6 +13,13 @@
 
 namespace krc::backend {
 
+// The byte offset a constant-index `getelementptr` adds under the kr216 record
+// layout: each field is rounded to its own alignment, arrays advance by element
+// size, and nested records follow the same rule. Exposed so the unit suite can
+// pin the offset without executing a fixture. A dynamic index is an error.
+[[nodiscard]] bool kr216_gep_offset(const ir::Instruction& instruction,
+                                    std::uint32_t& offset, std::string& error);
+
 // Emits assembly for docs/abi-kr216.md: 16- and 32-bit integer scalars,
 // pointers, arrays and memory-class aggregates, with ENTER/LEAVE frames, R2-R5
 // arguments and the R6 aggregate destination. Floating point uses F0/F1 with

@@ -3136,6 +3136,36 @@ std::vector<std::uint8_t> global_image(const krc::ir::GlobalVariable& global) {
 
 }  // namespace
 
+TEST_CASE("An integer global converts a constant initialiser of another arithmetic type") {
+    // C11 6.3.1.4 truncates a floating constant toward zero and C11 6.3.1.3 takes
+    // the low bits of an out-of-range integer in the target's signedness. The
+    // converted value is the object's data, so a translation unit that never runs
+    // a global initialiser still reads it.
+    const auto generated = generate(
+        "int positive = 1.5;\n"
+        "int negative = -2.75;\n"
+        "char character = 65.9;\n"
+        "char narrowed = 300;\n"
+        "short narrow_short = 1.9;\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto value_of = [&](std::string_view name) {
+        const auto* global = global_named(*generated.module, name);
+        REQUIRE(global != nullptr);
+        const auto* constant =
+            dynamic_cast<const krc::ir::ConstantInt*>(global->initializer);
+        REQUIRE(constant != nullptr);
+        return constant->value;
+    };
+    CHECK(value_of("positive") == 1);
+    CHECK(value_of("negative") == -2);
+    CHECK(value_of("character") == 65);
+    // `char` is signed on KR32, so 300 keeps its low eight bits as 44.
+    CHECK(value_of("narrowed") == 44);
+    CHECK(value_of("narrow_short") == 1);
+}
+
 TEST_CASE("A floating-point global carries the target-width bit pattern") {
     // 4.5 is 0x4012000000000000 as binary64 and 2.5 is 0x40200000 as binary32;
     // -2.5 is the same magnitude with the sign bit set. The object's data must
