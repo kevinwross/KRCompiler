@@ -60,12 +60,16 @@ the family gate and the executed rows will not work.
 | `rsync` | the WSL mirror | any | `rsync --version` |
 | `git` | build provenance (`krc --version` revision; reports `unknown` without a checkout) and `check-arm64.ps1` pulls | any | `git --version` |
 | `node` | `kr232` spec lint (`tools/check-isa.mjs`) — optional; the gate names the skip when it is absent | any | `node --version` |
-| SDL2 development files | `krdbg` and the `kr32` UI on **Linux** (`libsdl2-dev`, `pkg-config`) | system package | `pkg-config --modversion sdl2` |
+| SDL2 development files | `krdbg`, the `kr32` UI and the `krc-presenter` package on **Linux** (`libsdl2-dev`, `pkg-config`) | system package | `pkg-config --modversion sdl2` |
 | WSL 2 + Ubuntu | the Linux x64 host | Ubuntu 26.04 on the dev machine | `wsl -l -v` |
 | SSH + an ARM64 host alias | the ARM64 gate | `bitwhiz` is the configured alias | `ssh bitwhiz uname -m` |
 
 Windows uses the Win32 presenter and needs no SDL2 DLL; `krdbg`'s gate fails if it
-finds one in the tree. On Linux both `krdbg` and `kr32` require SDL2.
+finds one in the tree. On Linux `krdbg`, `kr32` and the installed `krc-presenter`
+package require SDL2. KRCompiler's Linux configure fails loudly when SDL2 is
+missing, because the installed presenter package always carries the SDL2 backend
+(ADR 0074); provision `libsdl2-dev` (and `pkg-config`, which is the fallback
+resolver) before configuring.
 
 ### 2.2 Tools the build produces
 

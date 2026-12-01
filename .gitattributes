@@ -20,6 +20,10 @@
 *.pdf   binary
 *.woff  binary
 *.woff2 binary
+# The presenter's font asset and its PPM screenshot golden are compared or parsed
+# byte for byte; a CRLF checkout would corrupt both.
+*.ttf   binary
+*.ppm   binary
 
 # Lockfiles are LF regardless of platform.
 package-lock.json  text eol=lf

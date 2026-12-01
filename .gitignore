@@ -17,6 +17,8 @@ compile_commands.json
 .cache/
 node_modules/
 *.vsix
+__pycache__/
+*.pyc
 
 # Test and example artifacts
 *.o

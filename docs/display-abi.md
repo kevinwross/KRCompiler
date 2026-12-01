@@ -262,7 +262,9 @@ The framebuffer core is API and tests only in version 2: no VM adopts it yet and
 machines stay text-only. It owns two XRGB8888 buffers, validates a mode before allocating,
 clips every drawing call, commits with `flip()`, hashes the committed frame deterministically
 (independently of host endianness), and composes a `TextDisplay` through a `GlyphSource`.
-The package carries no font: a consumer supplies one.
+The package carries no font: a consumer supplies one. The shared host presenter
+(`krc::presenter`, ADR 0074) is that consumer for the VMs and owns the font asset, its
+licence and its provenance; the no-font rule here still holds for `krc::display` itself.
 
 ## 8. Guest library
 

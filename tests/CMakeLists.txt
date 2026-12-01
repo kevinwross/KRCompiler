@@ -52,10 +52,12 @@ add_executable(krc_tests
     unit/test_display_surface.cpp
     unit/test_display_service.cpp
     unit/test_vmcli.cpp
+    unit/test_presenter.cpp
     unit/test_fixture_extractor.cpp
     unit/test_toolchain.cpp
 )
-target_link_libraries(krc_tests PRIVATE krc::toolchain krc::display krc::vmcli krc_fixture_extractor)
+target_link_libraries(krc_tests PRIVATE
+    krc::toolchain krc::display krc::vmcli krc::presenter krc_fixture_extractor)
 target_include_directories(krc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 target_include_directories(krc_tests SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/doctest")
 target_compile_definitions(krc_tests PRIVATE KRC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -102,6 +104,32 @@ add_test(NAME krc_tests COMMAND krc_tests)
 # The vmcli surface is also runnable on its own, so a failing contract row names
 # itself in the log instead of hiding inside the one whole-unit row.
 add_test(NAME krc_vmcli_unit COMMAND krc_tests "--test-case=vmcli:*")
+
+# The presenter's headless rows. Each writes a unique output path: the unit cases
+# run inside krc_tests, the assets row only reads the source tree, and the
+# screenshot row writes into its own work directory.
+add_test(NAME krc_presenter_unit COMMAND krc_tests "--test-case=presenter:*")
+
+add_test(NAME krc_presenter_assets
+    COMMAND ${CMAKE_COMMAND}
+            -DSOURCE=${CMAKE_SOURCE_DIR}
+            -P ${CMAKE_SOURCE_DIR}/cmake/CheckPresenterAssets.cmake)
+
+add_executable(krc_presenter_golden presenter/golden_main.cpp)
+target_link_libraries(krc_presenter_golden PRIVATE krc::presenter)
+target_compile_features(krc_presenter_golden PRIVATE cxx_std_20)
+krc_apply_warnings(krc_presenter_golden)
+krc_apply_sanitizers(krc_presenter_golden)
+
+# A fixed scene through the null backend, compared byte for byte with the
+# committed PPM. The driver is host-independent: the glyph bitmap is compiled data
+# and the renderer is integer arithmetic.
+add_test(NAME krc_presenter_screenshot_golden
+    COMMAND ${CMAKE_COMMAND}
+            -DDRIVER=$<TARGET_FILE:krc_presenter_golden>
+            -DEXPECT=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/presenter/golden.ppm
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_presenter_screenshot
+            -P ${CMAKE_SOURCE_DIR}/cmake/CheckPresenterGolden.cmake)
 
 add_test(NAME krc_tree_boundary
     COMMAND ${CMAKE_COMMAND}
@@ -1708,6 +1736,24 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 "-DCMAKE_EXE_LINKER_FLAGS=${krc_display_consumer_link_flags}"
                 "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckVmcliPackage.cmake)
+
+    # The presenter package, proved the same way. The installed config names the
+    # window backend it was built with (Win32 here, SDL2 in the Linux package),
+    # must resolve SDL2 on Linux, and must ship the font licence and provenance
+    # beside the library; the consumer links the package and runs the null backend
+    # headlessly.
+    if(_krc_presenter_installable)
+        add_test(NAME krc_presenter_package_consumer
+            COMMAND ${CMAKE_COMMAND}
+                    -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_presenter_package
+                    "-DEXPECT_BACKEND=${KRC_PRESENTER_BACKEND}"
+                    "-DCONFIG=$<CONFIG>"
+                    "-DCMAKE_CXX_FLAGS=${krc_display_consumer_cxx_flags}"
+                    "-DCMAKE_EXE_LINKER_FLAGS=${krc_display_consumer_link_flags}"
+                    "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckPresenterPackage.cmake)
+    endif()
 
     add_test(NAME krc_kr16_crt0_object
         COMMAND $<TARGET_FILE:krc> -c --target=kr16 --emit-object
