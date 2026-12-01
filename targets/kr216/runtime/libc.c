@@ -121,6 +121,18 @@ unsigned int strlen(const char *text) {
     return length;
 }
 
+int strncmp(const char *left, const char *right, unsigned int count) {
+    while (count > 0) {
+        const unsigned char a = (unsigned char)(*left++);
+        const unsigned char b = (unsigned char)(*right++);
+        if (a != b || a == 0) {
+            return a < b ? -1 : (a > b ? 1 : 0);
+        }
+        count--;
+    }
+    return 0;
+}
+
 int strcmp(const char *left, const char *right) {
     int index = 0;
     while (left[index] != 0 && left[index] == right[index]) {
