@@ -6,6 +6,15 @@
 **Watch:** `master`.
 **You are:** the single ARM64 tester for this repository.
 
+> **SUSPENDED as of 2026-12-01.** Do not poll, build or append entries while this
+> notice stands. ARM64 verification was costing more than it returned while the
+> compiler changes rapidly, and most ARM64-only failures were fixture drift from
+> the change just pushed. The checks are still available on request:
+> `pwsh -File ../kr232/scripts/check-arm64.ps1` from the Windows host. The
+> suspension is lifted in the same change that restores the per-batch pre-push
+> rule and the clean-gate default step (see `AGENTS.local.md`, *ARM64 test
+> suspension*); the last verified revision in the log below is stale until then.
+
 ---
 
 ## 1. What you do

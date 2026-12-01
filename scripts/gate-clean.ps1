@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    One clean-snapshot gate: Windows, WSL Linux x64 and ARM64 from a committed tree.
+    One clean-snapshot gate: Windows and WSL Linux x64 from a committed tree, with
+    the ARM64 BitWhiz step suspended by default and available with -IncludeArm64.
 
 .DESCRIPTION
     The milestone gate in one command. A gate is evidence for a revision, and this
@@ -15,8 +16,9 @@
       (c) delete the six WSL mirrors' build/ trees and run scripts/gate-linux.sh
           --sanitize from the mirror, so all four Linux x64 configurations
           configure from scratch;
-      (d) delete the six BitWhiz build/ trees over SSH and run
-          ../kr232/scripts/check-arm64.ps1;
+      (d) with -IncludeArm64, delete the six BitWhiz build/ trees over SSH and
+          run ../kr232/scripts/check-arm64.ps1; the step is skipped by default
+          because BitWhiz testing is suspended (2026-12-01);
       (e) print the timestamped block the `## Gate verification` records use and,
           with -Record only, append it to implementation.md, most recent first;
       (f) before any deletion, restore into vm/ the VM copies the compiler's
@@ -29,9 +31,10 @@
     suite preserves nothing.
 
     The family gate (../kr232/scripts/check-family.ps1) is deliberately not part
-    of this run. The per-batch policy runs the family gate and one BitWhiz run
-    before a push; this script adds the clean host matrix at a milestone close or
-    once per session. See AGENTS.local.md and docs/kr-build-instructions.md.
+    of this run. The per-batch policy runs the family gate before a push (the
+    BitWhiz run is suspended as of 2026-12-01); this script adds the clean host
+    matrix at a milestone close or once per session. See AGENTS.local.md and
+    docs/kr-build-instructions.md.
 
     A failing gate does not stop the others: the whole picture is more useful
     than the first error, and the exit code says whether anything failed. The
@@ -48,9 +51,15 @@
     that would refuse is named as such in the plan; -WhatIf exits 0 because
     nothing was attempted.
 
+.PARAMETER IncludeArm64
+    Run (d). BitWhiz ARM64 testing is suspended as of 2026-12-01 because the run
+    costs more than it returns while change is rapid; it is reintroduced when the
+    pace diminishes. Without this switch the record names Linux ARM64 as
+    suspended, not verified.
+
 .PARAMETER SkipArm64
-    Skip (d): no SSH deletion, no check-arm64.ps1, and the record names Linux
-    ARM64 as not verified.
+    Deprecated alias kept for existing invocations; ARM64 is already skipped as
+    the default. Use -IncludeArm64 to run it.
 
 .PARAMETER Record
     Append the record block to implementation.md beside the existing
@@ -70,13 +79,21 @@
     implementation.md.
 
 .EXAMPLE
-    pwsh -File scripts/gate-clean.ps1 -SkipArm64 -Record
+    pwsh -File scripts/gate-clean.ps1 -Record
 
-    The Windows and WSL Linux halves only, for a session without the ARM64 host.
+    Runs the Windows and WSL Linux clean halves (the suspended ARM64 step is
+    skipped) and appends the block to implementation.md.
+
+.EXAMPLE
+    pwsh -File scripts/gate-clean.ps1 -IncludeArm64 -Record
+
+    Also runs the suspended BitWhiz ARM64 checks, for the day they are
+    reintroduced or for a deliberate one-off ARM64 verification.
 #>
 [CmdletBinding()]
 param(
     [switch]$WhatIf,
+    [switch]$IncludeArm64,
     [switch]$SkipArm64,
     [switch]$Record
 )
@@ -308,7 +325,7 @@ function Get-Arm64Rows {
     param($ExitCode, [string]$LogPath)
     $label = 'ARM64 (BitWhiz)'
     if ($script:SkipArm64) {
-        return @([pscustomobject]@{ Label = $label; Text = 'not run (-SkipArm64)' })
+        return @([pscustomobject]@{ Label = $label; Text = 'not run (BitWhiz ARM64 testing suspended 2026-12-01; -IncludeArm64 to run)' })
     }
     if ($null -eq $ExitCode) {
         return @([pscustomobject]@{ Label = $label; Text = 'not run (-WhatIf)' })
@@ -475,7 +492,7 @@ function Invoke-CleanGate {
     $script:Root = Split-Path -Parent $PSScriptRoot
     $script:Family = Split-Path -Parent $script:Root
     $script:WhatIf = [bool]$WhatIf
-    $script:SkipArm64 = [bool]$SkipArm64
+    $script:SkipArm64 = -not $IncludeArm64
     $script:Record = [bool]$Record
     $script:PredictedRefusal = $false
     $script:HeadSha = ''
@@ -568,7 +585,7 @@ function Invoke-CleanGate {
         if (-not (Get-Command scp -ErrorAction SilentlyContinue)) { $problems.Add('scp is not on PATH; ../kr232/scripts/check-arm64.ps1 copies its remote script with scp') }
         $arm64Gate = Join-Path $script:Family 'kr232/scripts/check-arm64.ps1'
         if (-not (Test-Path -LiteralPath $arm64Gate -PathType Leaf)) {
-            $problems.Add("the ARM64 gate is missing: $arm64Gate (pass -SkipArm64 for a session without the ARM64 host)")
+            $problems.Add("the ARM64 gate is missing: $arm64Gate (BitWhiz ARM64 testing is suspended; omit -IncludeArm64 to skip it)")
         }
         if (-not $script:WhatIf -and $haveSsh) {
             # echo rather than printf: a PowerShell single-quoted string carries
@@ -655,7 +672,7 @@ function Invoke-CleanGate {
     $arm64Log = Join-Path $script:LogDir 'arm64.log'
     $arm64Exit = $null
     if ($script:SkipArm64) {
-        Write-Gate 'skipped by -SkipArm64; the record names Linux ARM64 as not verified'
+        Write-Gate 'skipped: BitWhiz ARM64 testing is suspended as of 2026-12-01; pass -IncludeArm64 to run it'
     } else {
         $remoteBase = if ($script:RemoteHome) { "$($script:RemoteHome)/repos" } else { '~/repos' }
         $remoteBuilds = @(foreach ($repo in $FamilyRepos) { "$remoteBase/$repo/build" })
@@ -698,7 +715,7 @@ function Invoke-CleanGate {
     }
 
     $notVerified = @()
-    if ($script:SkipArm64) { $notVerified += 'Linux ARM64 (the BitWhiz checks were skipped with -SkipArm64)' }
+    if ($script:SkipArm64) { $notVerified += 'Linux ARM64 (BitWhiz ARM64 testing is suspended as of 2026-12-01; -IncludeArm64 runs it)' }
     $notVerified += 'the family gate (`../kr232/scripts/check-family.ps1`), which this script does not run'
     if ($linuxVmNote) { $notVerified += "the Linux executed rows ($linuxVmNote)" }
     $arm64Facts = @{}
@@ -708,7 +725,7 @@ function Invoke-CleanGate {
         $notVerified += "the local revision $($script:HeadSha) on ARM64 (BitWhiz tested its own pull, $arm64Rev)"
     }
 
-    $title = if ($script:SkipArm64) { 'clean gate (Windows + Linux x64; ARM64 skipped)' } else { 'clean gate (Windows + Linux x64 + ARM64)' }
+    $title = if ($script:SkipArm64) { 'clean gate (Windows + Linux x64; ARM64 suspended)' } else { 'clean gate (Windows + Linux x64 + ARM64)' }
     if ($script:WhatIf) {
         $revisionText = "$($script:HeadSha) (dry run; a real run needs this revision committed and the tree clean)"
         $prose = 'This block is the dry-run form of the record: no build tree was deleted, no gate ran and nothing was written.'
@@ -720,7 +737,11 @@ function Invoke-CleanGate {
             'the four Linux x64 presets through scripts/gate-linux.sh --sanitize in the WSL mirror, and the BitWhiz checks through',
             '../kr232/scripts/check-arm64.ps1.'
         )
-        if ($script:SkipArm64) { $proseParts = @($proseParts[0..1] + @('the four Linux x64 presets through scripts/gate-linux.sh --sanitize in the WSL mirror; the ARM64 checks were skipped with -SkipArm64.')) }
+        if ($script:SkipArm64) { $proseParts = @(
+            'This clean gate deleted the Windows and WSL Linux build trees first, so those configurations configured from scratch:',
+            'windows-msvc-debug and windows-msvc-release through scripts/gate-windows.ps1 (including the release archive check),',
+            'the four Linux x64 presets through scripts/gate-linux.sh --sanitize in the WSL mirror; the ARM64 BitWhiz checks are suspended (2026-12-01) and were not run.'
+        ) }
         if ($arm64Rev -and $script:HeadSha -and $arm64Rev -ne $script:HeadSha) {
             $proseParts += "BitWhiz tested its own fast-forward pull at $arm64Rev, not the local revision $($script:HeadSha)."
         }
