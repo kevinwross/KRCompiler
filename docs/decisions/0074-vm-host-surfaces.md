@@ -128,6 +128,21 @@ part of the decision, not open questions:
 9. **First deliverable.** The CLI: `krc::vmcli` plus kr232 adoption first, then
    the shared presenter with kr232 display, then kr216, then krdbg packaging and
    `krdbg_app` extraction, with the KR16 text terminal in its own `kr16` session.
+10. **Display options are surface-1 names.** `--display`, `--display-source`,
+    `--screenshot` and `--quiet` are promoted from the kr232/kr216 local
+    extensions into the common core of `krvm surface 1`. The promotion is
+    additive — every command line that was valid before parses and runs
+    unchanged — so the surface token stays 1 and the schema document's
+    `schema_version` stays 1. Per-VM support stays explicit: kr232 declares all
+    four, kr216 declares `--display`, `--screenshot` and `--quiet` (its one
+    display device has no source choice), and kr32/kr16 declare only `--quiet`:
+    kr32 keeps its own `gui`/`display` commands for now and kr16 has no display
+    device. The same pass scopes `--trace` and `--stats` to the VMs that
+    implement them — kr32, kr16 and kr232 — so the core table no longer claims
+    them for kr216, which carries neither. The spelling map is unchanged at 49
+    rows because the promoted names have no legacy spelling. `--display-backend`
+    and `--scale` are reserved names only: no VM parses them, so they stay out of
+    the header and the schema until a VM implements one.
 
 ## Follow-ups owned elsewhere
 

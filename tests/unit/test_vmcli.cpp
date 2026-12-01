@@ -77,6 +77,7 @@ Common options:
   --watch-fp                    report every frame-pointer change
   --console-input <text>        queue text on the console input device
   --console-inputfile <path>    queue a file's bytes on the console input device
+  --quiet                       suppress deprecation warnings on stderr
   --exit-policy <legacy|family> choose the exit-status policy; legacy is the default (default: legacy)
 
 synth options:
@@ -99,6 +100,10 @@ TEST_CASE("vmcli: the surface token is the frozen contract") {
     CHECK(krc::vmcli::kAliasRemoval == "next major release");
     CHECK(krc::vmcli::versionText() == "krvm surface 1 (schema 1)");
     CHECK(krc::vmcli::kVms.size() == 4);
+    // The core table publishes 25 canonical names: the 21 rows of the frozen
+    // surface plus the four promoted display names (ADR 0074). The display names
+    // are canonical with no legacy spelling, so the 49-row map is unchanged.
+    CHECK(krc::vmcli::kCoreOptions.size() == 25);
 }
 
 TEST_CASE("vmcli: the 49 spellings each resolve to exactly one surface-1 name") {
@@ -140,6 +145,207 @@ TEST_CASE("vmcli: the 49 spellings each resolve to exactly one surface-1 name") 
         CHECK(targets >= 1);
     }
     CHECK(deprecated == 33);
+}
+
+TEST_CASE("vmcli: --trace and --stats exclude kr216, which carries neither") {
+    using krc::vmcli::find_option;
+
+    // kr216 is the only VM that never accepted either name, so the core table
+    // must not publish them for it: an adopting parser would accept options the
+    // machine does not implement.
+    constexpr std::array<std::string_view, 3> carrying{"kr32", "kr16", "kr232"};
+    for (const std::string_view id : carrying) {
+        CAPTURE(id);
+        CHECK(find_option(vm_by_id(id), "--trace") != nullptr);
+        CHECK(find_option(vm_by_id(id), "--stats") != nullptr);
+    }
+    CHECK(find_option(vm_by_id("kr216"), "--trace") == nullptr);
+    CHECK(find_option(vm_by_id("kr216"), "--stats") == nullptr);
+
+    // The 49-spelling map keeps recording what the pre-adoption binaries accept:
+    // kr32, kr16 and kr232 for --trace; kr32 and kr16 for --stats.
+    for (const AliasSpec& row : krc::vmcli::kSpellings) {
+        if (row.spelling == "--trace") {
+            CHECK(row.vms == (krc::vmcli::kVmKr32 | krc::vmcli::kVmKr16 |
+                              krc::vmcli::kVmKr232));
+        }
+        if (row.spelling == "--stats") {
+            CHECK(row.vms == (krc::vmcli::kVmKr32 | krc::vmcli::kVmKr16));
+        }
+    }
+    CHECK(krc::vmcli::help_text(vm_by_id("kr216")).find("--trace") == std::string::npos);
+    CHECK(krc::vmcli::help_text(vm_by_id("kr216")).find("--stats") == std::string::npos);
+}
+
+TEST_CASE("vmcli: the display options are declared per VM and validate values") {
+    using krc::vmcli::find_option;
+    using krc::vmcli::format_error;
+    using krc::vmcli::parse;
+
+    const VmSpec& kr32 = vm_by_id("kr32");
+    const VmSpec& kr16 = vm_by_id("kr16");
+    const VmSpec& kr216 = vm_by_id("kr216");
+    const VmSpec& kr232 = vm_by_id("kr232");
+
+    // Per-VM support: kr232 presents a committed framebuffer or a terminal,
+    // kr216 a terminal only, and kr32/kr16 keep their own commands for now.
+    const OptionSpec* display = find_option(kr232, "--display");
+    REQUIRE(display != nullptr);
+    CHECK(display->supports(VmId::Kr232));
+    CHECK(display->supports(VmId::Kr216));
+    CHECK_FALSE(display->supports(VmId::Kr32));
+    CHECK_FALSE(display->supports(VmId::Kr16));
+    CHECK(display->value.takes_value());
+    CHECK(display->value.enum_values == "auto|window|headless|null");
+    CHECK(display->default_for(VmId::Kr232).empty());
+
+    const OptionSpec* source = find_option(kr232, "--display-source");
+    REQUIRE(source != nullptr);
+    CHECK(source->supports(VmId::Kr232));
+    CHECK_FALSE(source->supports(VmId::Kr216));
+    CHECK(source->value.enum_values == "auto|framebuffer|text");
+    CHECK(source->default_for(VmId::Kr232) == "auto");
+
+    const OptionSpec* screenshot = find_option(kr216, "--screenshot");
+    REQUIRE(screenshot != nullptr);
+    CHECK(screenshot->supports(VmId::Kr216));
+    CHECK(screenshot->supports(VmId::Kr232));
+    CHECK_FALSE(screenshot->supports(VmId::Kr32));
+
+    // `--quiet` is the common warning-suppression switch, so every VM carries it.
+    const OptionSpec* quiet = find_option(kr16, "--quiet");
+    REQUIRE(quiet != nullptr);
+    for (const VmSpec& vm : krc::vmcli::kVms) {
+        CAPTURE(vm.id);
+        CHECK(quiet->supports(vm.id_value));
+    }
+
+    // The promoted names are canonical and have no legacy spelling, so they stay
+    // outside the 49-row map.
+    for (const AliasSpec& row : krc::vmcli::kSpellings) {
+        CHECK(row.spelling != "--display");
+        CHECK(row.spelling != "--display-source");
+        CHECK(row.spelling != "--screenshot");
+        CHECK(row.spelling != "--quiet");
+    }
+
+    constexpr std::array<std::string_view, 4> modes{
+        "auto", "window", "headless", "null"};
+    for (const std::string_view mode : modes) {
+        CAPTURE(mode);
+        const std::array<std::string_view, 3> line{"image.kr232", "--display", mode};
+        const ParseResult parsed = parse(kr232, line);
+        REQUIRE(parsed.code == ParseCode::Ok);
+        REQUIRE(parsed.find("--display") != nullptr);
+        CHECK(parsed.find("--display")->value == mode);
+    }
+
+    constexpr std::array<std::string_view, 3> bad_display{
+        "image.kr232", "--display", "strict"};
+    const ParseResult invalid = parse(kr232, bad_display);
+    CHECK(invalid.code == ParseCode::InvalidValue);
+    CHECK(format_error(kr232, invalid.error) ==
+          "kr232: invalid value for '--display': 'strict' (expected one of "
+          "auto|window|headless|null)");
+
+    constexpr std::array<std::string_view, 3> bad_source{
+        "image.kr232", "--display-source", "loud"};
+    const ParseResult bad_source_result = parse(kr232, bad_source);
+    CHECK(bad_source_result.code == ParseCode::InvalidValue);
+    CHECK(format_error(kr232, bad_source_result.error) ==
+          "kr232: invalid value for '--display-source': 'loud' (expected one of "
+          "auto|framebuffer|text)");
+
+    // A VM without the second display device does not declare the source option.
+    constexpr std::array<std::string_view, 3> unsupported{
+        "image.kr216", "--display-source", "text"};
+    CHECK(parse(kr216, unsupported).code == ParseCode::UnknownOption);
+
+    constexpr std::array<std::string_view, 2> empty_screenshot{
+        "image.kr232", "--screenshot="};
+    const ParseResult screenshot_result = parse(kr232, empty_screenshot);
+    CHECK(screenshot_result.code == ParseCode::InvalidValue);
+    CHECK(format_error(kr232, screenshot_result.error) ==
+          "kr232: invalid value for '--screenshot': '' (expected a non-empty path)");
+
+    // A flag takes no value, attached or separate.
+    constexpr std::array<std::string_view, 2> quiet_line{"image.kr232", "--quiet"};
+    const ParseResult quiet_result = parse(kr232, quiet_line);
+    REQUIRE(quiet_result.code == ParseCode::Ok);
+    REQUIRE(quiet_result.find("--quiet") != nullptr);
+    CHECK(quiet_result.find("--quiet")->value.empty());
+    CHECK(quiet_result.warnings.empty());
+    for (const VmSpec& vm : krc::vmcli::kVms) {
+        CAPTURE(vm.id);
+        const std::array<std::string_view, 2> line{"image", "--quiet"};
+        CHECK(parse(vm, line).code == ParseCode::Ok);
+    }
+    constexpr std::array<std::string_view, 2> quiet_attached{
+        "image.kr232", "--quiet=1"};
+    CHECK(parse(kr232, quiet_attached).code == ParseCode::UnknownOption);
+
+    // The generated help publishes the names on the VMs that carry them.
+    const std::string kr232_help = krc::vmcli::help_text(kr232);
+    CHECK(kr232_help.find("--display <auto|window|headless|null>") != std::string::npos);
+    CHECK(kr232_help.find("--display-source <auto|framebuffer|text>") !=
+          std::string::npos);
+    CHECK(kr232_help.find("--screenshot <path>") != std::string::npos);
+    CHECK(kr232_help.find("--quiet") != std::string::npos);
+    const std::string kr216_help = krc::vmcli::help_text(kr216);
+    CHECK(kr216_help.find("--display <auto|window|headless|null>") != std::string::npos);
+    CHECK(kr216_help.find("--display-source") == std::string::npos);
+    const std::string kr32_help = krc::vmcli::help_text(kr32);
+    CHECK(kr32_help.find("--display <") == std::string::npos);
+    CHECK(kr32_help.find("--quiet") != std::string::npos);
+}
+
+TEST_CASE("vmcli: a valued option accepts its value attached with =") {
+    using krc::vmcli::format_error;
+    using krc::vmcli::parse;
+
+    const VmSpec& kr232 = vm_by_id("kr232");
+    const VmSpec& kr216 = vm_by_id("kr216");
+
+    constexpr std::array<std::string_view, 2> attached{"image.kr232", "--display=window"};
+    const ParseResult attached_result = parse(kr232, attached);
+    REQUIRE(attached_result.code == ParseCode::Ok);
+    REQUIRE(attached_result.find("--display") != nullptr);
+    CHECK(attached_result.find("--display")->value == "window");
+    CHECK(attached_result.find("--display")->spelling == "--display");
+
+    // The separate form records the same option and value.
+    constexpr std::array<std::string_view, 3> separate{
+        "image.kr232", "--display", "window"};
+    const ParseResult separate_result = parse(kr232, separate);
+    REQUIRE(separate_result.code == ParseCode::Ok);
+    REQUIRE(separate_result.find("--display") != nullptr);
+    CHECK(separate_result.find("--display")->value == "window");
+
+    // A deprecated alias accepts the attached form and still warns once.
+    constexpr std::array<std::string_view, 2> alias{"image.kr216", "--max-instructions=5"};
+    const ParseResult alias_result = parse(kr216, alias);
+    REQUIRE(alias_result.code == ParseCode::Ok);
+    REQUIRE(alias_result.find("--max-steps") != nullptr);
+    CHECK(alias_result.find("--max-steps")->value == "5");
+    CHECK(alias_result.find("--max-steps")->spelling == "--max-instructions");
+    REQUIRE(alias_result.warnings.size() == 1);
+    CHECK(alias_result.warnings[0] ==
+          "kr216: '--max-instructions' is deprecated; use '--max-steps' (removed at "
+          "next major release)");
+
+    // An attached empty value is a value error, not a missing one.
+    constexpr std::array<std::string_view, 2> empty{"image.kr232", "--max-steps="};
+    const ParseResult empty_result = parse(kr232, empty);
+    CHECK(empty_result.code == ParseCode::InvalidValue);
+    CHECK(format_error(kr232, empty_result.error) ==
+          "kr232: invalid value for '--max-steps': '' (expected an unsigned integer)");
+
+    // After `--`, an attached-looking word is a guest argument.
+    constexpr std::array<std::string_view, 3> guest{"image.kr232", "--", "--display=window"};
+    const ParseResult guest_result = parse(kr232, guest);
+    REQUIRE(guest_result.code == ParseCode::Ok);
+    REQUIRE(guest_result.guest_args.size() == 1);
+    CHECK(guest_result.guest_args[0] == "--display=window");
 }
 
 TEST_CASE("vmcli: strict numeric validation accepts and rejects") {

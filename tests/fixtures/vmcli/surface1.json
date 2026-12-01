@@ -642,6 +642,14 @@
           "summary": "queue a file's bytes on the console input device"
         },
         {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
+        },
+        {
           "name": "--exit-policy",
           "class": "core",
           "value": {
@@ -957,6 +965,14 @@
           "summary": "queue a file's bytes on the keyboard input device"
         },
         {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
+        },
+        {
           "name": "--exit-policy",
           "class": "core",
           "value": {
@@ -1153,22 +1169,6 @@
           "summary": "label a trap report from a `krc --dump-symbols` listing"
         },
         {
-          "name": "--trace",
-          "class": "core",
-          "value": null,
-          "default": null,
-          "repeatable": false,
-          "summary": "print an instruction trace"
-        },
-        {
-          "name": "--stats",
-          "class": "core",
-          "value": null,
-          "default": null,
-          "repeatable": false,
-          "summary": "print the execution totals when the run stops"
-        },
-        {
           "name": "--watch",
           "class": "core",
           "value": {
@@ -1267,6 +1267,37 @@
           "default": null,
           "repeatable": false,
           "summary": "queue a file's bytes on the display input device"
+        },
+        {
+          "name": "--display",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<auto|window|headless|null>",
+            "enum": "auto|window|headless|null"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "present the guest display; off unless given; headless/null is headless"
+        },
+        {
+          "name": "--screenshot",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "write the presented image as a binary PPM when the run stops"
+        },
+        {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
         },
         {
           "name": "--exit-policy",
@@ -1474,6 +1505,49 @@
           "default": null,
           "repeatable": false,
           "summary": "queue a file's bytes on the display input device"
+        },
+        {
+          "name": "--display",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<auto|window|headless|null>",
+            "enum": "auto|window|headless|null"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "present the guest display; off unless given; headless/null is headless"
+        },
+        {
+          "name": "--display-source",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<auto|framebuffer|text>",
+            "enum": "auto|framebuffer|text"
+          },
+          "default": "auto",
+          "repeatable": false,
+          "summary": "what the display presents: the committed frame or the terminal grid"
+        },
+        {
+          "name": "--screenshot",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "write the presented image as a binary PPM when the run stops"
+        },
+        {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
         },
         {
           "name": "--exit-policy",

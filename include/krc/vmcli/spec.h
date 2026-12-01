@@ -115,6 +115,19 @@ inline constexpr ValueSpec kPathValue = value_spec(ValueKind::Path, 0, "<path>")
 inline constexpr ValueSpec kTextValue = value_spec(ValueKind::Text, 0, "<text>");
 inline constexpr ValueSpec kExitPolicyValue =
     value_spec(ValueKind::Enum, 0, "<legacy|family>", {}, "legacy|family");
+// The display presentation options (ADR 0074). `--display` selects how the VM's
+// display device is presented; the mode is off when the option is absent, so an
+// unchanged command line keeps the headless behaviour it had. `null` and
+// `headless` select the same presenter backend by two names.
+inline constexpr ValueSpec kDisplayValue = value_spec(
+    ValueKind::Enum, 0, "<auto|window|headless|null>", {},
+    "auto|window|headless|null");
+// What a VM with more than one display device presents: kr232 owns a framebuffer
+// and a terminal, so it chooses; kr216 owns the terminal only and does not carry
+// this name.
+inline constexpr ValueSpec kDisplaySourceValue = value_spec(
+    ValueKind::Enum, 0, "<auto|framebuffer|text>", {},
+    "auto|framebuffer|text");
 
 // A per-VM default, printed by the help and the schema and interpreted by the
 // VM's parser. An empty string means the option has no default or is unsupported.
@@ -323,7 +336,7 @@ struct VmSpec {
 // support the schema and the help publish; its defaults are where the values
 // that cannot be unified (address, budget, path) stay per-VM.
 
-inline constexpr std::array<OptionSpec, 21> kCoreOptions{{
+inline constexpr std::array<OptionSpec, 25> kCoreOptions{{
     option("--help", OptionClass::Core, kFlagValue, kAllVms,
            "print the generated help and exit"),
     option("--version", OptionClass::Core, kFlagValue, kAllVms,
@@ -340,9 +353,9 @@ inline constexpr std::array<OptionSpec, 21> kCoreOptions{{
            "use stdin and stdout as the guest console and stop at end of input"),
     option("--symbols", OptionClass::Core, kPathValue, kAllVms,
            "label a trap report from a `krc --dump-symbols` listing"),
-    option("--trace", OptionClass::Core, kFlagValue, kAllVms,
+    option("--trace", OptionClass::Core, kFlagValue, kVmKr32 | kVmKr16 | kVmKr232,
            "print an instruction trace"),
-    option("--stats", OptionClass::Core, kFlagValue, kAllVms,
+    option("--stats", OptionClass::Core, kFlagValue, kVmKr32 | kVmKr16 | kVmKr232,
            "print the execution totals when the run stops"),
     option("--watch", OptionClass::Core, kAddressValue, kAllVms,
            "report every write to a word at this address"),
@@ -366,6 +379,19 @@ inline constexpr std::array<OptionSpec, 21> kCoreOptions{{
            "queue text on the keyboard input device"),
     option("--keyboard-inputfile", OptionClass::Core, kPathValue, kVmKr16,
            "queue a file's bytes on the keyboard input device"),
+    // The display presentation group (ADR 0074). These are canonical surface-1
+    // names with no legacy spelling, so they have no row in the 49-spelling map:
+    // a VM presents its own display device, and the frozen input options above
+    // only queue bytes for the guest to read. `--display` is off unless given.
+    option("--display", OptionClass::Core, kDisplayValue, kVmKr216 | kVmKr232,
+           "present the guest display; off unless given; headless/null is headless"),
+    option("--display-source", OptionClass::Core, kDisplaySourceValue, kVmKr232,
+           "what the display presents: the committed frame or the terminal grid",
+           defaults({}, {}, {}, "auto")),
+    option("--screenshot", OptionClass::Core, kPathValue, kVmKr216 | kVmKr232,
+           "write the presented image as a binary PPM when the run stops"),
+    option("--quiet", OptionClass::Core, kFlagValue, kAllVms,
+           "suppress deprecation warnings on stderr"),
     option("--exit-policy", OptionClass::Core, kExitPolicyValue, kAllVms,
            "choose the exit-status policy; legacy is the default",
            defaults("legacy", "legacy", "legacy", "legacy")),

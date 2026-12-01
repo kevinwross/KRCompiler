@@ -491,6 +491,13 @@ inline void collect_candidate_names(const VmSpec& vm,
 // option parsing; every other option is resolved in the supplied spelling map,
 // validated, and recorded. A foreign namespace is a named error rather than an
 // unknown option.
+//
+// A valued option accepts its value as the following argument or attached with
+// `=`: `--screenshot shot.ppm` and `--screenshot=shot.ppm` are the same option
+// and value, as are the deprecated aliases. The attached form is split only when
+// the name before `=` resolves to a declared option that takes a value, so a flag
+// written with `=` and an unrelated `=` inside a guest argument both stay what
+// they are.
 [[nodiscard]] inline ParseResult parse(const VmSpec& vm,
                                        std::span<const std::string_view> argv,
                                        std::span<const AliasSpec> spellings = kSpellings) {
@@ -529,7 +536,25 @@ inline void collect_candidate_names(const VmSpec& vm,
                 result.code = ParseCode::DumpSchema;
                 return result;
             }
-            const ResolvedOption resolved = resolve_with(vm, argument, spellings);
+            // An attached `--name=value` splits only when the name resolves to a
+            // declared option that takes a value. Otherwise the whole argument is
+            // the spelling, so an unknown or foreign name is diagnosed as typed.
+            std::string_view spelling = argument;
+            std::string_view attached_value;
+            bool attached = false;
+            if (argument.rfind("--", 0) == 0) {
+                const std::size_t equals = argument.find('=');
+                if (equals != std::string_view::npos) {
+                    const std::string_view name = argument.substr(0, equals);
+                    const ResolvedOption probe = resolve_with(vm, name, spellings);
+                    if (probe.found() && probe.option->value.takes_value()) {
+                        spelling = name;
+                        attached_value = argument.substr(equals + 1);
+                        attached = true;
+                    }
+                }
+            }
+            const ResolvedOption resolved = resolve_with(vm, spelling, spellings);
             if (!resolved.found()) {
                 const std::string_view foreign_vm =
                     foreign_namespace(vm.id_value, argument);
@@ -547,28 +572,31 @@ inline void collect_candidate_names(const VmSpec& vm,
             }
             ParsedOption option;
             option.name = resolved.canonical;
-            option.spelling = argument;
+            option.spelling = spelling;
             option.deprecated = resolved.deprecated;
             const OptionSpec& spec = *resolved.option;
             if (spec.value.takes_value()) {
-                if (index + 1 >= argv.size()) {
-                    ParseResult failure =
-                        fail(ParseCode::MissingValue, std::string(argument));
-                    failure.error.detail = std::string(spec.value.placeholder);
-                    return failure;
+                std::string_view raw = attached_value;
+                if (!attached) {
+                    if (index + 1 >= argv.size()) {
+                        ParseResult failure =
+                            fail(ParseCode::MissingValue, std::string(spelling));
+                        failure.error.detail = std::string(spec.value.placeholder);
+                        return failure;
+                    }
+                    raw = argv[++index];
                 }
-                const std::string_view raw = argv[++index];
                 if (spec.value.kind == ValueKind::Enum) {
                     if (!detail::matches_enum(spec.value, raw)) {
                         std::string detail = "invalid value for '";
-                        detail += argument;
+                        detail += spelling;
                         detail += "': '";
                         detail += raw;
                         detail += "' (expected one of ";
                         detail += spec.value.enum_values;
                         detail += ")";
                         ParseResult failure =
-                            fail(ParseCode::InvalidValue, std::string(argument));
+                            fail(ParseCode::InvalidValue, std::string(spelling));
                         failure.error.detail = std::move(detail);
                         return failure;
                     }
@@ -576,9 +604,9 @@ inline void collect_candidate_names(const VmSpec& vm,
                     const ValueResult value = parse_value(spec.value, raw);
                     if (value.status != NumberStatus::Ok) {
                         const std::string detail = invalid_value_detail(
-                            argument, raw, spec.value, value);
+                            spelling, raw, spec.value, value);
                         ParseResult failure =
-                            fail(ParseCode::InvalidValue, std::string(argument));
+                            fail(ParseCode::InvalidValue, std::string(spelling));
                         failure.error.detail = detail;
                         return failure;
                     }

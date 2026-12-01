@@ -53,8 +53,8 @@ accept the spellings recorded in the 49-spelling map below.
 | `--max-steps <n>` | count | kr32 `1000000`, kr16 `0`, kr216 `10000000`, kr232 `1000000` | yes | yes | yes | yes | stop after n budget units; `0` means no limit |
 | `--console` | flag | off | yes | yes | yes | yes | stdin/stdout are the guest console; stop at end of input |
 | `--symbols <path>` | path | none | yes | yes | yes | yes | label trap reports from a `krc --dump-symbols` listing |
-| `--trace` | flag | off | yes | yes | yes | yes | print an instruction trace |
-| `--stats` | flag | off | yes | yes | yes | yes | print execution totals when the run stops |
+| `--trace` | flag | off | yes | yes | no | yes | print an instruction trace |
+| `--stats` | flag | off | yes | yes | no | yes | print execution totals when the run stops |
 | `--watch <addr>` | address | none | yes | yes | yes | yes | report every write to a word at this address |
 | `--break <addr>` | address | none | yes | yes | yes | yes | dump state when the PC reaches this address |
 | `--break-max <n>` | count | `1` | yes | yes | yes | yes | stop after n `--break` hits |
@@ -66,6 +66,10 @@ accept the spellings recorded in the 49-spelling map below.
 | `--display-inputfile <path>` | path | none | no | no | yes | yes | queue a file on the display input device |
 | `--keyboard-input <text>` | text | none | no | yes | no | no | queue text on the keyboard device |
 | `--keyboard-inputfile <path>` | path | none | no | yes | no | no | queue a file on the keyboard device |
+| `--display [auto\|window\|headless\|null]` | enum | off | no | no | yes | yes | present the guest display; `headless`/`null` is the null backend |
+| `--display-source [auto\|framebuffer\|text]` | enum | kr232 `auto` | no | no | no | yes | what the display presents: the committed frame or the terminal grid |
+| `--screenshot <path>` | path | none | no | no | yes | yes | write the last presented image as a binary PPM when the run stops |
+| `--quiet` | flag | off | yes | yes | yes | yes | suppress deprecation warnings on stderr |
 | `--exit-policy <legacy\|family>` | enum | `legacy` | yes | yes | yes | yes | choose the exit-status policy (see below) |
 
 `--base` is deliberately not unified: it is part of each VM's loader contract.
@@ -86,8 +90,10 @@ VM's help and reference document that format.
 
 `--trace` and `--stats` are common names with per-VM content. kr32 prints
 instruction words and tick totals; kr16 prints retired instructions and its
-syscall trace under `--kr16.trace-syscalls`; kr216 and kr232 adopt `--stats`
-in their phases and document what they count.
+syscall trace under `--kr16.trace-syscalls`, and its cycles budget unit stays
+beside `--max-steps`; kr232 declares both and its help documents what it counts.
+kr216 declares neither: it dumps instructions with `--kr216.dump-disassembly`,
+has no trace, and reports no execution totals.
 
 ## Input devices
 
@@ -118,6 +124,63 @@ belongs to the deprecated spelling only: an adopting parser keeps it for
 `--inputfile`, while the canonical `<device>-inputfile` queues the script and
 stops at its end unless `--console` is also given. The canonical form is the
 explicit one; the alias keeps the current behavior.
+
+## Display presentation
+
+The display presentation group is `--display`, `--display-source`,
+`--screenshot` and `--quiet` (ADR 0074). These are canonical surface-1 names with
+no legacy spelling, so they have no row in the 49-spelling map below: a VM that
+presents a display declares them in its own `VmSpec`. They have no aliases
+either — kr232's local extensions used these same spellings, so a VM that
+already parses one keeps accepting it without a deprecation warning.
+
+| Option | Value | Default | Supported by | Meaning |
+|---|---|---|---|---|
+| `--display [auto\|window\|headless\|null]` | enum | off | kr232, kr216 | present the guest display; `auto` is the compiled backend (Win32 on Windows, SDL2 on Linux), `window` requires a platform window, `headless`/`null` select the null backend |
+| `--display-source [auto\|framebuffer\|text]` | enum | `auto` | kr232 | present the committed framebuffer or the terminal grid; kr216 owns the terminal only and does not declare this name |
+| `--screenshot <path>` | path | none | kr232, kr216 | write the last presented image as a binary P6 PPM when the run stops; with no `--display` it presents without opening a window |
+| `--quiet` | flag | off | kr32, kr16, kr216, kr232 | suppress the deprecation warnings on stderr |
+
+Display is **off by default**: without `--display` and without `--screenshot` a
+run produces the output and process status it had before presentation existed.
+`null` is the family spelling for the headless presenter backend; `headless`
+names the same mode, because the mode is what the guest run allows and the
+backend is what the host runs.
+
+The display group controls **presentation** only. It is orthogonal to the input
+device options above: `--display-input` and `--display-inputfile` queue bytes for
+the guest's line editor to read, and presentation changes nothing about what the
+guest reads. The textual dump flags (`--kr216.display-dump`, `--kr232.transcript`)
+stay separate from both; `--screenshot` writes the presented image, not a grid
+dump.
+
+A valued display option accepts its value as the next argument or attached with
+`=`: `--display window` and `--display=window` are the same option and value, as
+are `--screenshot path` and `--screenshot=path`. The family parser applies the
+same attached-value rule to every valued option; it is additive to surface 1 and
+changes no existing command line.
+
+Per-VM scope:
+
+- **kr232** presents its committed framebuffer or its terminal grid, so it
+  declares all four names (`--display-source` chooses between the two devices).
+- **kr216** presents its text display, so it declares `--display`,
+  `--screenshot` and `--quiet`; it has one display device and no
+  `--display-source`.
+- **kr32** has its own `gui` and `display` commands with their own
+  `--headless`/`--screenshot` flags; it does not declare the display group, and
+  its surface-1 adoption is a later phase (P3 below).
+- **kr16** has no display device: its 64 KiB profile carries a byte console, and
+  ADR 0074 gives it a host-rendered text terminal later. It declares only
+  `--quiet`; `--kr16.headless` keeps its own meaning and is unrelated to this
+  group.
+
+`--display-backend` and `--scale` are **reserved** canonical names for host
+presentation controls no VM implements. Neither is in `krc::vmcli`, so neither
+appears in the generated help or the schema document, and a binary that does not
+declare one rejects it as an unknown option. A VM that adds one declares it in
+its own `VmSpec`, and the family table promotes it in the same change as the
+first implementation.
 
 ## Per-VM namespaced extensions
 
@@ -205,6 +268,14 @@ surface-1 name is the spelling itself; one is the `-h` short form. A row's VM
 list names the binaries that accept the spelling today, in either position
 (`<vm> --help` or inside the run command). The rows below mirror, row for row
 and in the same order, the schema document's `spellings` array.
+
+The four display names from the previous section were local extensions in the
+kr232 and kr216 parsers when this map was derived. They are promoted to canonical
+surface-1 names, which is why they have no row here: the map records *legacy*
+spellings and their targets, and a promoted name has none. The surface-1
+canonical name set is therefore 55 names: 25 core names (of which 15 are also
+legacy spellings) and 30 per-VM extension names. The 49 map rows are the 15
+canonical long spellings, the `-h` short form, and the 33 deprecated aliases.
 
 ### Canonical spellings (16)
 
@@ -306,6 +377,20 @@ Each VM announces its removals in its own release notes. A removal deletes the
 row from the VM's table and regenerates the schema golden; the surface version
 stays 1 because the canonical grammar is unchanged, and the JSON document's
 `schema_version` increments only if a field changes.
+
+A canonical name with no legacy spelling — the display group, like
+`--console-input` and `--exit-policy` — has nothing to deprecate: a VM adds it by
+declaring it, and there is no alias row to remove later.
+
+### Surface version rule
+
+Surface 1 stays surface 1 when a change only **adds**: a canonical option, an
+attached-value form, a per-VM extension, a new value word or a new schema field
+that an old reader can ignore. Removing or renaming an option, changing a
+default, or changing a value's meaning is a breaking change and takes a new
+surface number. The display group is additive: every command line that was valid
+before it existed parses and runs unchanged, which is why the surface token and
+`schema_version` stay at 1.
 
 ## Strict numeric validation
 
@@ -449,6 +534,14 @@ An option's `value` is `null` for a flag, and otherwise an object with `kind`
 numeric kind, `unit` when it has one, `enum` for the allowed words, and
 `suffix: true` when a size accepts K/M/G.
 
+The display group appears in each VM's `options` array with `"class": "core"` and
+the per-VM support the core table publishes, so a consumer builds a launcher
+control from the same document it reads for every other option: `--display` and
+`--screenshot` on kr216 and kr232, `--display-source` on kr232, and `--quiet` on
+all four. Promoting the display group adds option objects only; it adds no field
+to the document, and `spellings` stays 49 rows. The reserved `--display-backend`
+and `--scale` names are absent because no VM declares them.
+
 ## Ownership
 
 - **Each VM owns its table.** A VM's `VmSpec` (its extension list, its exit
@@ -471,8 +564,8 @@ numeric kind, `unit` when it has one, `enum` for the allowed words, and
 | Phase | Work | Acceptance criteria |
 |---|---|---|
 | **P0** | Freeze the contract: this document, `docs/vm-cli.schema.json`, `krc::vmcli`, the schema golden and the package-consumer test. | The library and its unit rows are green; the golden matches the generator; `find_package(krc-vmcli CONFIG REQUIRED)` works from a separate project; nothing in a VM repository changed. |
-| **P1** | kr232 adopts first (ADR 0074, implementation decision 9). | `kr232 vm` parses through `krc::vmcli`; `--help` and `--version` are generated; `--dump-schema` equals the golden; `--max-steps` is canonical; `--frame-hash`, `--transcript`, `--user` warn and work; `--input`/`--inputfile` resolve to display input; unknown/foreign/typo diagnostics match the wording above; legacy exit codes unchanged. |
-| **P2** | kr216 adopts (`kr216-emu` gains `vm`). | `--max-instructions` warns and maps to `--max-steps`; `--input`/`--inputfile` map to console input; `--display-dump`/`--dump-disassembly` are namespaced; `--help`, `--version`, `--dump-schema` exist; legacy statuses 3/4 unchanged; `--exit-policy family` reproduced in a failure test. |
+| **P1** | kr232 adopts first (ADR 0074, implementation decision 9). | `kr232 vm` parses through `krc::vmcli`; `--help` and `--version` are generated; `--dump-schema` equals the golden; `--max-steps` is canonical; `--frame-hash`, `--transcript`, `--user` warn and work; `--input`/`--inputfile` resolve to display input; `--display`, `--display-source` and `--screenshot` present the committed framebuffer or terminal grid; `--quiet` suppresses the warnings; unknown/foreign/typo diagnostics match the wording above; legacy exit codes unchanged. |
+| **P2** | kr216 adopts (`kr216-emu` gains `vm`). | `--max-instructions` warns and maps to `--max-steps`; `--input`/`--inputfile` map to console input; `--display-dump`/`--dump-disassembly` are namespaced; `--display` and `--screenshot` present the text display; `--help`, `--version`, `--dump-schema` exist; legacy statuses 3/4 unchanged; `--exit-policy family` reproduced in a failure test. |
 | **P3** | kr32 adopts. | `--os`, `--embedded`, `--bios`, `--ram-size`, `--fs-root`, `--read-only`, `--quota`, `--arg`, `--serial-input`, the four `--trace-*` switches are namespaced and warned; `--input`/`--inputfile` map to console input; legacy exit codes unchanged. |
 | **P4** | kr16 adopts. | `--max-cycles` warns and maps to `--max-steps`, whose unit stays cycles; `--input`/`--inputfile` map to keyboard input and imply `--console` as today; `--raw`, `--bios`, `--no-bios`, `--realtime`, `--mhz`, the filesystem switches, `--headless`/`--line-input`, `--trace-syscalls` and `-i` are namespaced and warned; legacy statuses unchanged. |
 | **P5** | krdbg's launcher consumes the schema. | The launcher builds its run dialog from `--dump-schema` with no per-VM option list of its own; a conformance test feeds it the golden and checks every control it builds names a declared option. |
