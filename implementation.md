@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T02:40:00-08:00 — vector/string stdlib slices and the KR216 runtime strncmp (Windows + Linux), family gate and ARM64
+Revision: 8f7471c (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
+
+windows-msvc-debug    PASS 1250/1250   (jobs 8)
+windows-msvc-release  PASS 1250/1250   (jobs 8)
+linux-gcc-debug       PASS 880/880
+linux-gcc-release     PASS krc_tests 504/504
+linux-clang-debug     PASS 880/880
+linux-sanitize        PASS 880/880
+family gate           PASS 20/20  (krcompiler debug+release 1250, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5)
+ARM64 (BitWhiz)       PASS  (krcompiler 1243/1243; krc_tests 6,511 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: item 37 (optimiser pass) is in progress; the four front-end defects reported by the stdlib work are recorded for the backlog: scalar value-initialisation, bare return cleanups, what() on a by-reference caught standard exception on KR32, and prvalue string comparison
+
+This gate covers item 31: vector gains checked at, resize, zero-argument emplace_back and fill/range insert with exact destruction on shrink; string gains push_back, pop_back, find, npos and compare. Iterator/size_type typedefs and emplace_back(args...) stay blocked on front-end limits, and substr is deferred because non-template in-class bodies are emitted per TU (a throwing substr broke an existing KR232 row). The first family attempt failed on the kr216 sibling guest rows because the new string::find(const char*) needs strncmp and the KR216 guest runtime did not define it; strncmp was added to targets/kr216/runtime/libc.c (KR32/KR16 already had it) and the re-run is the green one recorded here. Thirteen rows and a unit case were added. The same family batch carried the LF-identity attribute fix and script, which passed their real run 70/70 identical across Windows/WSL/BitWhiz.
+
+
 2026-12-01T01:48:00-08:00 — declared-noexcept function-pointer contracts (Windows + Linux), family gate and ARM64
 Revision: 4e84159 (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
 
