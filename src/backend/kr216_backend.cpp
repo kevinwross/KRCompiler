@@ -1519,9 +1519,14 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             }
             case ir::Opcode::FPTrunc:
             case ir::Opcode::FPExt: {
+                // load_fp materialises a ConstantFloat operand. A constant has no
+                // frame slot, and optimisation forwards a float local's initialiser
+                // to its first use, so `float x = 2.5f; return x;` reaches this
+                // case with `fpext f32 2.5 to f64` (load_address would diagnose
+                // "has no frame slot"). The integer conversions below take the
+                // same path for the same reason; KR32's load_fp is the model.
                 const auto source_width = type_size(instruction->operands[0]->type);
-                load_address(instruction->operands[0], "R2");
-                out += source_width == 8 ? "    FLD F0, [R2]\n" : "    FLDS F0, [R2]\n";
+                load_fp(instruction->operands[0], "F0", source_width);
                 if (instruction->opcode == ir::Opcode::FPTrunc) out += "    FRND F0\n";
                 const auto width = type_size(instruction->type);
                 load_address(instruction.get(), "R2");
@@ -1531,8 +1536,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             case ir::Opcode::FPToSI:
             case ir::Opcode::FPToUI: {
                 const auto width = type_size(instruction->operands[0]->type);
-                load_address(instruction->operands[0], "R2");
-                out += width == 8 ? "    FLD F0, [R2]\n" : "    FLDS F0, [R2]\n";
+                load_fp(instruction->operands[0], "F0", width);
                 const auto target_bits = instruction->type->bits;
                 const bool signed_target = instruction->opcode == ir::Opcode::FPToSI;
                 if (target_bits <= 16) {

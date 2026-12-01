@@ -13,10 +13,12 @@
 
 namespace krc::backend {
 
-// Emits the kr216 C subset fixed by docs/abi-kr216.md: 16- and 32-bit integer
-// scalars, pointers, arrays and memory-class aggregates, with ENTER/LEAVE
-// frames, R2-R5 arguments and the R6 aggregate destination. Floating point,
-// 64-bit integers and exceptions are diagnosed rather than lowered.
+// Emits assembly for docs/abi-kr216.md: 16- and 32-bit integer scalars,
+// pointers, arrays and memory-class aggregates, with ENTER/LEAVE frames, R2-R5
+// arguments and the R6 aggregate destination. Floating point uses F0/F1 with
+// FLDS/FLD and FSTS/FST; 64-bit integers and exception handling call the runtime
+// helpers the ABI names. Every value that has a defining instruction owns a
+// frame slot; a ConstantFloat owns none and is materialised where it is used.
 class Kr216Backend {
 public:
     // `source_name` is the translation unit's recorded name, used only to make the

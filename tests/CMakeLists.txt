@@ -46,6 +46,7 @@ add_executable(krc_tests
     unit/test_kr216_object.cpp
     unit/test_kr216_image.cpp
     unit/test_kr216_debug.cpp
+    unit/test_kr216_backend.cpp
     unit/test_display_text.cpp
     unit/test_display_surface.cpp
     unit/test_display_service.cpp
@@ -1445,6 +1446,39 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckK216Header.cmake)
     set_tests_properties(krc_kr216_image_header PROPERTIES
         DEPENDS krc_kr216_link_image)
+
+    # The corpus floats.c at every optimisation level. Above -O0 the optimiser
+    # forwards a float local's initialiser to its first use, so a conversion
+    # reaches the backend as a ConstantFloat operand (`fpext f32 2.5 to f64`);
+    # the backend must materialise a constant, which owns no frame slot, rather
+    # than take its address. A conversion that took the address diagnosed
+    # "kr216 value '' kind 5 bits 32 ... has no frame slot" and refused every
+    # level except -O0. tests/unit/test_kr216_backend.cpp pins the slot contract.
+    foreach(floats_level IN ITEMS O0 O1 O2 Os)
+        string(TOLOWER "${floats_level}" floats_suffix)
+        add_test(NAME krc_corpus_kr216_floats_c_${floats_suffix}
+            COMMAND $<TARGET_FILE:krc> -c --target=kr216 -${floats_level}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/floats.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/corpus_kr216_floats_${floats_suffix}.kro")
+    endforeach()
+    if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
+        # The executed row is correctness evidence a compile row cannot be: the
+        # asserted `%d` lines are the results of fpext/fptrunc/fptosi on values
+        # the optimiser forwarded as constants, so a wrong conversion prints a
+        # wrong number while the program still exits 0. The `%f` line is not
+        # asserted: this target's libc printf has no floating conversion.
+        add_test(NAME krc_run_corpus_kr216_floats
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/floats.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_corpus_kr216_floats
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=float 2.5 squared = 6;double 3.25 squared = 10;2.5 + 3.25 = 5;3 + 2.5 + 1.25 = 6;comparisons: ok"
+                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+    endif()
 
     # <krc/display.h> and the SYS 5 runtime: a program that calls every wrapper and the stdio
     # input/PRNG entry points must compile, link against display.c, syscalls.s and libc.c, and
