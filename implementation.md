@@ -495,6 +495,22 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-01T01:48:00-08:00 — declared-noexcept function-pointer contracts (Windows + Linux), family gate and ARM64
+Revision: 4e84159 (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
+
+windows-msvc-debug    PASS 1237/1237   (jobs 8)
+windows-msvc-release  PASS 1237/1237   (jobs 8)
+linux-gcc-debug       PASS 879/879
+linux-gcc-release     PASS krc_tests 503/503
+linux-clang-debug     PASS 879/879
+linux-sanitize        PASS 879/879
+family gate           PASS 20/20  (krcompiler debug+release 1237, kr32 49, kr16 68, kr216 63, kr232 19, krdbg 5)
+ARM64 (BitWhiz)       PASS  (krcompiler 1230/1230; krc_tests 6,479 assertions; kr232 19/19; kr16 66 rows with 2 by-design skips; krdbg gate and fixture drift; the run wrote its own tester-log entry)
+not verified: appended item 31 (in progress) and item 37 remain; template-instance same-arity overload collapse inside virtual/operator sets reported earlier is recorded but not re-measured here
+
+This gate covers item 32: a function type declared noexcept now carries is_noexcept from the front-end type into IR type identity and the call builder routes an indirect call through a pointer to that type into the terminate pad without proving the target; noexcept(false) and unannotated pointers keep the current semantics, the contract belongs to the type (reassignment, aggregates and parameters preserve it), and ABI-shaped objects are byte-identical. The first family run failed only the row-count assertion (1237 registered against expected 1229); the count was updated and the re-run is the green one recorded here. The push itself then hit a transient GitHub connection error and succeeded on retry. ADR 0068 has a dated amendment; eight rows and five unit cases were added. Items 33 and 34 also have independent proofs in this session: the LF-identity script run passed 70/70 identical staged artifacts across Windows/WSL/BitWhiz, and the clean-gate script plus cadence policy are recorded in ADR/AGENTS.local.md.
+
+
 2026-12-01T01:02:00-08:00 — fresh-LF staged-tree identity (Windows + Linux), family gate and ARM64
 Revision: c1c8c10 (the gated and pushed tree; the ARM64 entry for it was written by the automation and is included here)
 
